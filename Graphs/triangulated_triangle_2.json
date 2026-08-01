@@ -1,0 +1,117 @@
+{
+  "nodes": [
+    {
+      "id": "r0c0",
+      "label": "r0c0",
+      "attrs": {
+        "x": 500.0,
+        "y": 100
+      }
+    },
+    {
+      "id": "r1c0",
+      "label": "r1c0",
+      "attrs": {
+        "x": 430.0,
+        "y": 230
+      }
+    },
+    {
+      "id": "r1c1",
+      "label": "r1c1",
+      "attrs": {
+        "x": 570.0,
+        "y": 230
+      }
+    },
+    {
+      "id": "r2c0",
+      "label": "r2c0",
+      "attrs": {
+        "x": 360.0,
+        "y": 360
+      }
+    },
+    {
+      "id": "r2c1",
+      "label": "r2c1",
+      "attrs": {
+        "x": 500.0,
+        "y": 360
+      }
+    },
+    {
+      "id": "r2c2",
+      "label": "r2c2",
+      "attrs": {
+        "x": 640.0,
+        "y": 360
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "r0c0",
+      "target": "r1c0",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r0c0",
+      "target": "r1c1",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r1c0",
+      "target": "r1c1",
+      "label_a": -1,
+      "label_b": -1,
+      "attrs": {}
+    },
+    {
+      "source": "r1c0",
+      "target": "r2c0",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r1c0",
+      "target": "r2c1",
+      "label_a": -1,
+      "label_b": -1,
+      "attrs": {}
+    },
+    {
+      "source": "r1c1",
+      "target": "r2c1",
+      "label_a": -1,
+      "label_b": -1,
+      "attrs": {}
+    },
+    {
+      "source": "r1c1",
+      "target": "r2c2",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r2c0",
+      "target": "r2c1",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r2c1",
+      "target": "r2c2",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    }
+  ]
+}

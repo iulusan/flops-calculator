@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Graph Editor</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    font-family: -apple-system, system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid #8884;
+  }
+  header h1 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin: 0;
+    margin-right: auto;
+  }
+  #filename-label {
+    font-size: 0.85rem;
+    opacity: 0.7;
+    margin-right: 0.25rem;
+  }
+  a.back {
+    font-size: 0.85rem;
+    text-decoration: none;
+    color: inherit;
+    opacity: 0.7;
+    margin-right: 0.5rem;
+  }
+  button {
+    font-size: 0.9rem;
+    padding: 0.35rem 0.7rem;
+    border: 1px solid #8884;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  button.active {
+    background: #4c8bf5;
+    border-color: #4c8bf5;
+    color: #fff;
+  }
+  button.primary {
+    background: #2ecc71;
+    border-color: #2ecc71;
+    color: #fff;
+  }
+  button.danger {
+    background: #e74c3c;
+    border-color: #e74c3c;
+    color: #fff;
+  }
+  #canvas-wrap {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #hint {
+    position: absolute;
+    top: 0.5rem;
+    left: 0.5rem;
+    font-size: 0.8rem;
+    color: #888;
+    pointer-events: none;
+  }
+  #modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: #0006;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  #modal {
+    background: canvas;
+    color: canvastext;
+    border-radius: 8px;
+    padding: 1.2rem;
+    min-width: 240px;
+    max-width: 320px;
+    box-shadow: 0 4px 24px #0005;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+  #modal h2 {
+    font-size: 0.95rem;
+    margin: 0 0 0.3rem;
+  }
+  #modal p {
+    font-size: 0.85rem;
+    margin: 0;
+    opacity: 0.85;
+  }
+  #modal label {
+    font-size: 0.8rem;
+    opacity: 0.8;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  #modal input {
+    font-size: 0.9rem;
+    padding: 0.3rem 0.4rem;
+  }
+  #modal .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 0.4rem;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <a class="back" href="/">&larr; Viewer</a>
+    <h1>Graph Editor</h1>
+    <span id="filename-label"></span>
+    <button id="mode-add-node">Add Nodes</button>
+    <button id="mode-add-edge">Add Edges</button>
+    <button id="mode-relabel">Relabel</button>
+    <button id="number-toggle">Number</button>
+    <button id="rename">Rename</button>
+    <button id="delete" class="danger">Delete</button>
+    <button id="save" class="primary">Save</button>
+  </header>
+  <div id="canvas-wrap">
+    <canvas id="canvas"></canvas>
+    <div id="hint"></div>
+  </div>
+
+  <div id="modal-backdrop">
+    <div id="modal"></div>
+  </div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const hint = document.getElementById("hint");
+const modeAddNodeBtn = document.getElementById("mode-add-node");
+const modeAddEdgeBtn = document.getElementById("mode-add-edge");
+const modeRelabelBtn = document.getElementById("mode-relabel");
+const numberToggleBtn = document.getElementById("number-toggle");
+const saveBtn = document.getElementById("save");
+const renameBtn = document.getElementById("rename");
+const deleteBtn = document.getElementById("delete");
+const filenameLabel = document.getElementById("filename-label");
+const modalBackdrop = document.getElementById("modal-backdrop");
+const modal = document.getElementById("modal");
+
+const NODE_RADIUS = 18;
+const EDGE_HIT_THRESHOLD = 8;
+const graphName = new URLSearchParams(window.location.search).get("name");
+if (!graphName) window.location.href = "/";
+let pendingName = graphName;
+filenameLabel.textContent = pendingName;
+
+let mode = "select"; // "select" | "add-node" | "add-edge" | "relabel"
+let numberMode = false; // when on, edge labels are parsed to numbers instead of kept as strings
+let nodes = [];       // {id, label, x, y} -- id is always kept equal to label for new/relabeled nodes
+let edges = [];       // {source, target, label_a, label_b}
+let pendingEdgeSource = null;
+let dragging = null;
+
+function resizeCanvas() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  canvas.width = rect.width * devicePixelRatio;
+  canvas.height = rect.height * devicePixelRatio;
+  canvas.style.width = rect.width + "px";
+  canvas.style.height = rect.height + "px";
+  draw();
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+async function loadGraph() {
+  const res = await fetch(`/api/graphs/${encodeURIComponent(graphName)}`);
+  if (!res.ok) { window.location.href = "/"; return; }
+  const data = await res.json();
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const cx = rect.width / 2, cy = rect.height / 2;
+  const radius = Math.min(cx, cy) * 0.6;
+
+  // Seed from each node's saved position when present, so re-opening an
+  // already-arranged graph to make a small edit doesn't scatter it into a fresh
+  // circle -- and, in turn, doesn't overwrite the saved layout with that circle the
+  // next time Save is pressed. Falls back to the circle only for nodes that have
+  // never been positioned (e.g. a graph created before this existed).
+  nodes = data.nodes.map((n, i) => {
+    const hasSavedPos = n.attrs && typeof n.attrs.x === "number" && typeof n.attrs.y === "number";
+    if (hasSavedPos) return { id: n.id, label: n.label, x: n.attrs.x, y: n.attrs.y };
+    const angle = (i / Math.max(data.nodes.length, 1)) * 2 * Math.PI;
+    return {
+      id: n.id,
+      label: n.label,
+      x: cx + radius * Math.cos(angle),
+      y: cy + radius * Math.sin(angle),
+    };
+  });
+  edges = data.edges.map(e => ({
+    source: e.source,
+    target: e.target,
+    label_a: e.label_a,
+    label_b: e.label_b,
+  }));
+  draw();
+}
+
+function setMode(next) {
+  mode = (mode === next) ? "select" : next;
+  pendingEdgeSource = null;
+  modeAddNodeBtn.classList.toggle("active", mode === "add-node");
+  modeAddEdgeBtn.classList.toggle("active", mode === "add-edge");
+  modeRelabelBtn.classList.toggle("active", mode === "relabel");
+  hint.textContent = {
+    "select": "",
+    "add-node": "Click empty space to add a node",
+    "add-edge": "Click a node, then click another to connect them",
+    "relabel": "Click a node or edge to relabel it",
+  }[mode];
+  draw();
+}
+modeAddNodeBtn.addEventListener("click", () => setMode("add-node"));
+modeAddEdgeBtn.addEventListener("click", () => setMode("add-edge"));
+modeRelabelBtn.addEventListener("click", () => setMode("relabel"));
+
+numberToggleBtn.addEventListener("click", () => {
+  numberMode = !numberMode;
+  numberToggleBtn.classList.toggle("active", numberMode);
+});
+
+//Convert a raw modal input to a number when Number mode is on; returns undefined
+//(and alerts) if it isn't valid, so callers can bail out of the add/relabel.
+function parseLabelValue(raw) {
+  if (!numberMode) return raw;
+  const n = Number(raw);
+  if (raw.trim() === "" || Number.isNaN(n)) {
+    alert(`"${raw}" is not a valid number.`);
+    return undefined;
+  }
+  return n;
+}
+
+//Show a small modal with the given input fields; resolves with values or null if cancelled.
+function showModal(title, fields) {
+  return new Promise(resolve => {
+    modal.innerHTML = "";
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    modal.appendChild(heading);
+
+    const inputs = fields.map(f => {
+      const label = document.createElement("label");
+      label.textContent = f.label;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = f.placeholder ?? "";
+      input.value = f.value ?? "";
+      label.appendChild(input);
+      modal.appendChild(label);
+      return input;
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.textContent = "Cancel";
+    const okBtn = document.createElement("button");
+    okBtn.textContent = "OK";
+    okBtn.className = "primary";
+    actions.append(cancelBtn, okBtn);
+    modal.appendChild(actions);
+
+    function close(result) {
+      modalBackdrop.style.display = "none";
+      resolve(result);
+    }
+    cancelBtn.addEventListener("click", () => close(null));
+    okBtn.addEventListener("click", () => close(inputs.map(i => i.value)));
+    inputs[0].addEventListener("keydown", e => {
+      if (e.key === "Enter") close(inputs.map(i => i.value));
+      if (e.key === "Escape") close(null);
+    });
+
+    modalBackdrop.style.display = "flex";
+    inputs[0].focus();
+  });
+}
+
+//Show a confirmation modal with a message; resolves true if confirmed, false otherwise.
+function showConfirm(title, message) {
+  return new Promise(resolve => {
+    modal.innerHTML = "";
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    modal.appendChild(heading);
+
+    const text = document.createElement("p");
+    text.textContent = message;
+    modal.appendChild(text);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.textContent = "Cancel";
+    const confirmBtn = document.createElement("button");
+    confirmBtn.textContent = "Delete";
+    confirmBtn.className = "danger";
+    actions.append(cancelBtn, confirmBtn);
+    modal.appendChild(actions);
+
+    function close(result) {
+      modalBackdrop.style.display = "none";
+      resolve(result);
+    }
+    cancelBtn.addEventListener("click", () => close(false));
+    confirmBtn.addEventListener("click", () => close(true));
+
+    modalBackdrop.style.display = "flex";
+  });
+}
+
+function nodeAt(px, py) {
+  return nodes.find(n => (n.x - px) ** 2 + (n.y - py) ** 2 <= NODE_RADIUS * NODE_RADIUS);
+}
+
+//Minimum distance from point (px,py) to the segment a-b, for edge hit-testing.
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  let t = lenSq ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function edgeAt(px, py) {
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  return edges.find(e => {
+    const a = byId.get(e.source), b = byId.get(e.target);
+    return a && b && distToSegment(px, py, a.x, a.y, b.x, b.y) <= EDGE_HIT_THRESHOLD;
+  });
+}
+
+function canvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+canvas.addEventListener("mousedown", async e => {
+  const { x, y } = canvasPos(e);
+  const hit = nodeAt(x, y);
+
+  if (mode === "add-node") {
+    if (hit) return;
+    const [label] = await showModal("New Node", [{ label: "Label", placeholder: "e.g. Person" }]);
+    if (label === null) return;
+    if (!label) { alert("Label cannot be empty."); return; }
+    if (nodes.some(n => n.id === label)) {
+      alert(`A node labelled "${label}" already exists.`);
+      return;
+    }
+    nodes.push({ id: label, label, x, y });
+    draw();
+    return;
+  }
+
+  if (mode === "add-edge") {
+    if (!hit) { pendingEdgeSource = null; draw(); return; }
+    if (pendingEdgeSource === null) {
+      pendingEdgeSource = hit;
+      draw();
+      return;
+    }
+    const source = pendingEdgeSource;
+    const target = hit;
+    pendingEdgeSource = null;
+    if (edges.some(ed =>
+      (ed.source === source.id && ed.target === target.id) ||
+      (ed.source === target.id && ed.target === source.id)
+    )) {
+      alert("An edge already exists between these nodes.");
+      draw();
+      return;
+    }
+    const [rawA, rawB] = await showModal("New Edge", [
+      { label: `Label for ${source.label || source.id}`, placeholder: "label_a" },
+      { label: `Label for ${target.label || target.id}`, placeholder: "label_b" },
+    ]);
+    draw();
+    if (rawA === null) return;
+    const label_a = parseLabelValue(rawA);
+    const label_b = parseLabelValue(rawB);
+    if (label_a === undefined || label_b === undefined) return;
+    edges.push({ source: source.id, target: target.id, label_a, label_b });
+    draw();
+    return;
+  }
+
+  if (mode === "relabel") {
+    if (hit) {
+      const [newLabel] = await showModal("Relabel Node", [
+        { label: "Label", placeholder: "e.g. Person", value: hit.label },
+      ]);
+      if (newLabel === null) return;
+      if (!newLabel) { alert("Label cannot be empty."); return; }
+      if (newLabel !== hit.id && nodes.some(n => n !== hit && n.id === newLabel)) {
+        alert(`A node labelled "${newLabel}" already exists.`);
+        return;
+      }
+      const oldId = hit.id;
+      hit.id = newLabel;
+      hit.label = newLabel;
+      for (const ed of edges) {
+        if (ed.source === oldId) ed.source = newLabel;
+        if (ed.target === oldId) ed.target = newLabel;
+      }
+      draw();
+      return;
+    }
+    const edgeHit = edgeAt(x, y);
+    if (edgeHit) {
+      const [rawA, rawB] = await showModal("Relabel Edge", [
+        { label: `Label for ${edgeHit.source}`, placeholder: "label_a", value: String(edgeHit.label_a) },
+        { label: `Label for ${edgeHit.target}`, placeholder: "label_b", value: String(edgeHit.label_b) },
+      ]);
+      if (rawA === null) return;
+      const label_a = parseLabelValue(rawA);
+      const label_b = parseLabelValue(rawB);
+      if (label_a === undefined || label_b === undefined) return;
+      edgeHit.label_a = label_a;
+      edgeHit.label_b = label_b;
+      draw();
+    }
+    return;
+  }
+
+  // select mode: start dragging
+  if (hit) dragging = hit;
+});
+
+canvas.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  const { x, y } = canvasPos(e);
+  dragging.x = x;
+  dragging.y = y;
+  draw();
+});
+window.addEventListener("mouseup", () => { dragging = null; });
+
+function draw() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  ctx.save();
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  ctx.font = "11px -apple-system, system-ui, sans-serif";
+  ctx.textAlign = "center";
+
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  for (const e of edges) {
+    const a = byId.get(e.source), b = byId.get(e.target);
+    if (!a || !b) continue;
+    ctx.strokeStyle = "#8888";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    ctx.fillStyle = "#666";
+    ctx.fillText(`(${e.label_a}, ${e.label_b})`, mx, my - 6);
+  }
+
+  for (const n of nodes) {
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, NODE_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = (n === pendingEdgeSource) ? "#2ecc71" : "#4c8bf5";
+    ctx.fill();
+    ctx.fillStyle = "#333";
+    ctx.fillText(String(n.label), n.x, n.y + NODE_RADIUS + 14);
+  }
+
+  ctx.restore();
+}
+
+renameBtn.addEventListener("click", async () => {
+  const [name] = await showModal("Rename Graph", [
+    { label: "New file name", placeholder: "e.g. my_graph", value: pendingName },
+  ]);
+  if (name === null || !name) return;
+  pendingName = name;
+  filenameLabel.textContent = pendingName;
+});
+
+saveBtn.addEventListener("click", async () => {
+  const res = await fetch("/api/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      nodes: nodes.map(n => ({ id: n.id, label: n.label, x: n.x, y: n.y })),
+      edges,
+      filename: pendingName,
+    }),
+  });
+  if (!res.ok) {
+    alert("Save failed.");
+    return;
+  }
+  if (pendingName !== graphName) {
+    await fetch(`/api/graphs/${encodeURIComponent(graphName)}`, { method: "DELETE" });
+  }
+  window.location.href = "/";
+});
+
+deleteBtn.addEventListener("click", async () => {
+  const confirmed = await showConfirm("Delete Graph", `Delete "${graphName}"? This cannot be undone.`);
+  if (!confirmed) return;
+  const res = await fetch(`/api/graphs/${encodeURIComponent(graphName)}`, { method: "DELETE" });
+  if (!res.ok) {
+    alert("Delete failed.");
+    return;
+  }
+  window.location.href = "/";
+});
+
+loadGraph();
+</script>
+</body>
+</html>

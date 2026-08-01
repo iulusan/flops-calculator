@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Graph Viewer</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    font-family: -apple-system, system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid #8884;
+  }
+  header h1 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin: 0;
+    margin-right: auto;
+  }
+  select, button {
+    font-size: 0.9rem;
+    padding: 0.3rem 0.6rem;
+  }
+  a.navbtn {
+    font-size: 0.9rem;
+    padding: 0.3rem 0.6rem;
+    border: 1px solid #8884;
+    border-radius: 6px;
+    text-decoration: none;
+    color: inherit;
+  }
+  #canvas-wrap {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #888;
+    font-size: 0.95rem;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Graph Viewer</h1>
+    <a class="navbtn" href="/toric">Toric</a>
+    <a class="navbtn" href="/toric-multi">Toric Multiview</a>
+    <select id="graph-select"></select>
+    <button id="reload">Reload list</button>
+    <button id="edit">Edit</button>
+    <a href="/create">New graph &rarr;</a>
+  </header>
+  <div id="canvas-wrap">
+    <canvas id="canvas"></canvas>
+    <div id="empty">Select a saved graph to view it</div>
+  </div>
+
+<script>
+const select = document.getElementById("graph-select");
+const reloadBtn = document.getElementById("reload");
+const editBtn = document.getElementById("edit");
+const canvas = document.getElementById("canvas");
+const empty = document.getElementById("empty");
+const ctx = canvas.getContext("2d");
+
+let nodes = [];   // {id, label, x, y, vx, vy}
+let edges = [];   // {source, target, label_a, label_b}
+let dragging = null;
+let animHandle = null;
+
+function resizeCanvas() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  canvas.width = rect.width * devicePixelRatio;
+  canvas.height = rect.height * devicePixelRatio;
+  canvas.style.width = rect.width + "px";
+  canvas.style.height = rect.height + "px";
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+async function fetchGraphList() {
+  const res = await fetch("/api/graphs");
+  const names = await res.json();
+  select.innerHTML = "";
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    select.appendChild(opt);
+  }
+  if (names.length) {
+    select.value = names[0];
+    loadGraph(names[0]);
+  } else {
+    nodes = [];
+    edges = [];
+    empty.style.display = "flex";
+  }
+}
+
+async function loadGraph(name) {
+  const res = await fetch(`/api/graphs/${encodeURIComponent(name)}`);
+  const data = await res.json();
+  const rect = canvas.parentElement.getBoundingClientRect();
+
+  nodes = data.nodes.map(n => {
+    // Seed from the position last saved via the Editor/New-graph page when present --
+    // just a starting point for the physics below to take over from, not a frozen
+    // layout, so a graph that's never been through the editor still falls back to a
+    // random scatter same as before.
+    const hasSavedPos = n.attrs && typeof n.attrs.x === "number" && typeof n.attrs.y === "number";
+    return {
+      id: n.id,
+      label: n.label,
+      x: hasSavedPos ? n.attrs.x : rect.width / 2 + (Math.random() - 0.5) * 100,
+      y: hasSavedPos ? n.attrs.y : rect.height / 2 + (Math.random() - 0.5) * 100,
+      vx: 0,
+      vy: 0,
+    };
+  });
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  edges = data.edges.map(e => ({
+    source: byId.get(e.source),
+    target: byId.get(e.target),
+    label_a: e.label_a,
+    label_b: e.label_b,
+  }));
+
+  empty.style.display = nodes.length ? "none" : "flex";
+  if (animHandle) cancelAnimationFrame(animHandle);
+  tick();
+}
+
+function tick() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const cx = rect.width / 2, cy = rect.height / 2;
+
+  // repulsion between nodes
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j];
+      let dx = a.x - b.x, dy = a.y - b.y;
+      let dist2 = dx * dx + dy * dy || 0.01;
+      const force = 2500 / dist2;
+      const dist = Math.sqrt(dist2);
+      dx /= dist; dy /= dist;
+      a.vx += dx * force; a.vy += dy * force;
+      b.vx -= dx * force; b.vy -= dy * force;
+    }
+    // mild pull toward center so the graph doesn't drift off-screen
+    const n = nodes[i];
+    n.vx += (cx - n.x) * 0.002;
+    n.vy += (cy - n.y) * 0.002;
+  }
+
+  // attraction along edges
+  for (const e of edges) {
+    if (e.source === e.target) continue;
+    let dx = e.target.x - e.source.x, dy = e.target.y - e.source.y;
+    const dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+    const force = (dist - 140) * 0.01;
+    dx /= dist; dy /= dist;
+    e.source.vx += dx * force; e.source.vy += dy * force;
+    e.target.vx -= dx * force; e.target.vy -= dy * force;
+  }
+
+  for (const n of nodes) {
+    if (n === dragging) { n.vx = 0; n.vy = 0; continue; }
+    n.vx *= 0.85; n.vy *= 0.85;
+    n.x += n.vx; n.y += n.vy;
+  }
+
+  draw();
+  animHandle = requestAnimationFrame(tick);
+}
+
+function draw() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  ctx.save();
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+
+  ctx.font = "11px -apple-system, system-ui, sans-serif";
+  ctx.textAlign = "center";
+
+  for (const e of edges) {
+    const a = e.source, b = e.target;
+    ctx.strokeStyle = "#8888";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    ctx.fillStyle = "#666";
+    ctx.fillText(`(${e.label_a}, ${e.label_b})`, mx, my - 6);
+  }
+
+  for (const n of nodes) {
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 18, 0, Math.PI * 2);
+    ctx.fillStyle = "#4c8bf5";
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 11px -apple-system, system-ui, sans-serif";
+    ctx.fillText(String(n.id), n.x, n.y + 4);
+
+    ctx.fillStyle = "#333";
+    ctx.font = "11px -apple-system, system-ui, sans-serif";
+    ctx.fillText(String(n.label), n.x, n.y + 32);
+  }
+
+  ctx.restore();
+}
+
+function nodeAt(px, py) {
+  return nodes.find(n => (n.x - px) ** 2 + (n.y - py) ** 2 <= 18 * 18);
+}
+
+canvas.addEventListener("mousedown", e => {
+  const rect = canvas.getBoundingClientRect();
+  dragging = nodeAt(e.clientX - rect.left, e.clientY - rect.top);
+});
+canvas.addEventListener("mousemove", e => {
+  if (!dragging) return;
+  const rect = canvas.getBoundingClientRect();
+  dragging.x = e.clientX - rect.left;
+  dragging.y = e.clientY - rect.top;
+});
+window.addEventListener("mouseup", () => { dragging = null; });
+
+select.addEventListener("change", () => loadGraph(select.value));
+reloadBtn.addEventListener("click", fetchGraphList);
+editBtn.addEventListener("click", () => {
+  if (!select.value) return;
+  window.location.href = `/editor?name=${encodeURIComponent(select.value)}`;
+});
+
+fetchGraphList();
+</script>
+</body>
+</html>

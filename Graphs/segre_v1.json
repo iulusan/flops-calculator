@@ -1,0 +1,139 @@
+{
+  "nodes": [
+    {
+      "id": "r0c0",
+      "label": "r0c0",
+      "attrs": {
+        "x": 906,
+        "y": 131.125
+      }
+    },
+    {
+      "id": "r1c0",
+      "label": "r1c0",
+      "attrs": {
+        "x": 797,
+        "y": 307.125
+      }
+    },
+    {
+      "id": "r1c1",
+      "label": "r1c1",
+      "attrs": {
+        "x": 999,
+        "y": 303.125
+      }
+    },
+    {
+      "id": "r2c0",
+      "label": "r2c0",
+      "attrs": {
+        "x": 612,
+        "y": 546.125
+      }
+    },
+    {
+      "id": "r2c1",
+      "label": "r2c1",
+      "attrs": {
+        "x": 783,
+        "y": 547.125
+      }
+    },
+    {
+      "id": "r2c2",
+      "label": "r2c2",
+      "attrs": {
+        "x": 957,
+        "y": 547.125
+      }
+    },
+    {
+      "id": "r2c3",
+      "label": "r2c3",
+      "attrs": {
+        "x": 1144,
+        "y": 554.125
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "r1c0",
+      "target": "r0c0",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r1c1",
+      "target": "r0c0",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r1c0",
+      "target": "r1c1",
+      "label_a": 0,
+      "label_b": -2,
+      "attrs": {}
+    },
+    {
+      "source": "r1c0",
+      "target": "r2c0",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r1c1",
+      "target": "r2c3",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r2c0",
+      "target": "r1c1",
+      "label_a": -1,
+      "label_b": -1,
+      "attrs": {}
+    },
+    {
+      "source": "r2c1",
+      "target": "r1c1",
+      "label_a": 0,
+      "label_b": -2,
+      "attrs": {}
+    },
+    {
+      "source": "r2c2",
+      "target": "r1c1",
+      "label_a": 0,
+      "label_b": -2,
+      "attrs": {}
+    },
+    {
+      "source": "r2c0",
+      "target": "r2c1",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r2c1",
+      "target": "r2c2",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "r2c2",
+      "target": "r2c3",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    }
+  ]
+}

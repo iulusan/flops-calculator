@@ -1,0 +1,944 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Toric Multiview</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    font-family: -apple-system, system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid #8884;
+  }
+  header h1 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin: 0;
+    margin-right: auto;
+  }
+  a.back {
+    font-size: 0.85rem;
+    text-decoration: none;
+    color: inherit;
+    opacity: 0.7;
+  }
+  select, button {
+    font-size: 0.9rem;
+    padding: 0.3rem 0.6rem;
+  }
+  button {
+    border: 1px solid #8884;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  button.active {
+    background: #4c8bf5;
+    border-color: #4c8bf5;
+    color: #fff;
+  }
+  button.danger {
+    background: #e74c3c;
+    border-color: #e74c3c;
+    color: #fff;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  #canvas-wrap {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #888;
+    font-size: 0.95rem;
+    pointer-events: none;
+    text-align: center;
+    padding: 0 2rem;
+  }
+  #mu-label {
+    position: absolute;
+    top: 0.6rem;
+    right: 0.8rem;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #ff9f1a;
+    pointer-events: none;
+  }
+  #modal-backdrop {
+    position: fixed; inset: 0; background: #0006;
+    display: none; align-items: center; justify-content: center;
+  }
+  #modal {
+    background: canvas; color: canvastext;
+    border-radius: 8px; padding: 1.2rem;
+    min-width: 240px; max-width: 320px;
+    box-shadow: 0 4px 24px #0005;
+    display: flex; flex-direction: column; gap: 0.6rem;
+  }
+  #modal h2 { font-size: 0.95rem; margin: 0 0 0.3rem; }
+  #modal p  { font-size: 0.85rem; margin: 0; opacity: 0.85; }
+  #modal .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.4rem; }
+  #build-backdrop {
+    position: fixed; inset: 0; background: #0006;
+    display: none; align-items: center; justify-content: center;
+  }
+  #build-panel {
+    background: canvas; color: canvastext;
+    border-radius: 8px; padding: 1.2rem;
+    min-width: 320px; max-width: 440px;
+    box-shadow: 0 4px 24px #0005;
+    display: flex; flex-direction: column; gap: 0.9rem;
+  }
+  #build-panel .build-panel-header {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  #build-panel h2 { font-size: 0.95rem; margin: 0; }
+  #build-close {
+    border: none; background: transparent; font-size: 1.2rem;
+    line-height: 1; opacity: 0.6; padding: 0 0.2rem;
+  }
+  .build-section {
+    display: flex; flex-direction: column; gap: 0.4rem;
+    padding-top: 0.8rem; border-top: 1px solid #8884;
+  }
+  .build-section:first-of-type { border-top: none; padding-top: 0; }
+  .build-row { display: flex; align-items: center; gap: 0.5rem; }
+  .build-status { font-size: 0.8rem; opacity: 0.85; }
+  .build-status.red { color: #e74c3c; opacity: 1; }
+</style>
+</head>
+<body>
+  <header>
+    <a class="back" href="/">&larr; Viewer</a>
+    <h1>Toric Multiview</h1>
+    <select id="folder-select"></select>
+    <select id="graph-select"></select>
+    <button id="reload">Reload list</button>
+    <button id="toggle-dual">Curves</button>
+    <button id="reload-curves">Reload Curves</button>
+    <button id="contract">Contract</button>
+    <button id="pin">Pin</button>
+    <button id="flops-btn">Flops</button>
+    <button id="flops-tree-btn">Flop Tree</button>
+    <button id="stats-btn">Stats</button>
+    <button id="build-btn">Build</button>
+  </header>
+  <div id="canvas-wrap">
+    <canvas id="canvas"></canvas>
+    <div id="empty">Select a folder under Flops/Multi/ to get started</div>
+    <div id="mu-label"></div>
+  </div>
+  <div id="modal-backdrop"><div id="modal"></div></div>
+  <div id="build-backdrop">
+    <div id="build-panel">
+      <div class="build-panel-header">
+        <h2>Build</h2>
+        <button id="build-close">&times;</button>
+      </div>
+      <div class="build-section">
+        <button id="build-duals-btn">Compute Duals</button>
+        <div id="build-duals-result" class="build-status"></div>
+      </div>
+      <div class="build-section">
+        <div class="build-row">
+          <button id="build-flops-btn">Compute Flops</button>
+          <button id="build-flops-skip-btn" style="display:none">Skip</button>
+        </div>
+        <div id="build-flops-progress" class="build-status"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const folderSelect = document.getElementById("folder-select");
+const select = document.getElementById("graph-select");
+const reloadBtn = document.getElementById("reload");
+const toggleDualBtn = document.getElementById("toggle-dual");
+const reloadCurvesBtn = document.getElementById("reload-curves");
+const contractBtn = document.getElementById("contract");
+const pinBtn = document.getElementById("pin");
+const canvas = document.getElementById("canvas");
+const empty = document.getElementById("empty");
+const muLabel = document.getElementById("mu-label");
+const ctx = canvas.getContext("2d");
+const modalBackdrop = document.getElementById("modal-backdrop");
+const modal = document.getElementById("modal");
+
+const DUAL_NODE_RADIUS = 4;
+
+//A binary choice with caller-supplied button labels, resolving true for the accept
+//(highlighted) button and false for the decline button.
+function showChoice(title, message, declineLabel, acceptLabel) {
+  return new Promise(resolve => {
+    modal.innerHTML = "";
+    const h = document.createElement("h2"); h.textContent = title; modal.appendChild(h);
+    const p = document.createElement("p");  p.textContent = message; modal.appendChild(p);
+    const actions = document.createElement("div"); actions.className = "actions";
+    const declineBtn = document.createElement("button"); declineBtn.textContent = declineLabel;
+    const acceptBtn = document.createElement("button"); acceptBtn.textContent = acceptLabel; acceptBtn.className = "active";
+    actions.append(declineBtn, acceptBtn); modal.appendChild(actions);
+    function close(v) { modalBackdrop.style.display = "none"; resolve(v); }
+    declineBtn.addEventListener("click", () => close(false));
+    acceptBtn.addEventListener("click", () => close(true));
+    modalBackdrop.style.display = "flex";
+  });
+}
+
+//A plain informational popup: one line of text per entry in `lines` (each
+//{text, red?}), with a single "Close" button.
+function showInfo(title, lines) {
+  return new Promise(resolve => {
+    modal.innerHTML = "";
+    const h = document.createElement("h2"); h.textContent = title; modal.appendChild(h);
+    for (const line of lines) {
+      const p = document.createElement("p");
+      p.textContent = line.text;
+      if (line.red) p.style.color = "#e74c3c";
+      modal.appendChild(p);
+    }
+    const actions = document.createElement("div"); actions.className = "actions";
+    const closeBtn = document.createElement("button"); closeBtn.textContent = "Close"; closeBtn.className = "active";
+    actions.appendChild(closeBtn); modal.appendChild(actions);
+    function close() { modalBackdrop.style.display = "none"; resolve(); }
+    closeBtn.addEventListener("click", close);
+    modalBackdrop.style.display = "flex";
+  });
+}
+
+let currentFolder = null;   // which Flops/Multi/<folder> every scoped API call targets
+let nodes = [];   // {id, label, x, y, vx, vy}
+let edges = [];   // {source, target, label_a, label_b}
+let dragging = null;
+let animHandle = null;
+
+let currentGraphName = null;
+let dualMode = false;
+let dual = null;  // {nodes: [{id,label,attrs}], edges: [{source,target,label_a,label_b,attrs}]} or null
+let dualFetchPending = false;
+let dualFetchFailed = false;
+
+let contractMode = false;
+let matchedEdges = new Set();  // keys "u|v" (sorted) of dual edges selected by the matching
+
+let pinned = false;  // when true, the force simulation is frozen -- only manual dragging moves nodes
+
+// ── camera (pan/zoom) ────────────────────────────────────────────────────────
+const camera = { x: 0, y: 0, scale: 1 };
+const CAMERA_MIN_SCALE = 0.1;
+const CAMERA_MAX_SCALE = 6;
+let panning = false;
+let panLast = null;
+
+function toWorld(sx, sy) {
+  return { x: (sx - camera.x) / camera.scale, y: (sy - camera.y) / camera.scale };
+}
+
+function edgeKey(u, v) {
+  return [u, v].sort().join("|");
+}
+
+//Appends &multi=<currentFolder> to a path that already has (or may have) other query
+//params, so every scoped fetch reads/writes Flops/Multi/<currentFolder>/... on the
+//server instead of the global Graphs/Duals/Search/Tree directories.
+function scoped(path) {
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}multi=${encodeURIComponent(currentFolder)}`;
+}
+
+//The current graph's optional "removed_neg1_neg1_edges" (see the TT4v2-style variant
+//files) -- null when the graph has no such field, in which case every μ display below
+//falls back to its old plain form.
+let currentRemovedCount = null;
+
+function muText(prefix, raw) {
+  if (currentRemovedCount === null) return `${prefix} = ${raw}`;
+  return `${prefix} = ${raw} (${raw + currentRemovedCount})`;
+}
+
+function updateMuLabel() {
+  muLabel.textContent = contractMode ? muText("μ", matchedEdges.size) : "";
+}
+
+function resizeCanvas() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  canvas.width = rect.width * devicePixelRatio;
+  canvas.height = rect.height * devicePixelRatio;
+  canvas.style.width = rect.width + "px";
+  canvas.style.height = rect.height + "px";
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+canvas.style.cursor = "grab";
+
+// ── folders ──────────────────────────────────────────────────────────────────
+async function fetchFolderList() {
+  const res = await fetch("/api/multi-folders");
+  const names = await res.json();
+  folderSelect.innerHTML = "";
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    folderSelect.appendChild(opt);
+  }
+  if (names.length) {
+    folderSelect.value = names[0];
+    selectFolder(names[0]);
+  } else {
+    currentFolder = null;
+    nodes = []; edges = [];
+    select.innerHTML = "";
+    empty.textContent = "No folders found under Flops/Multi/ -- create one (with a Graphs/ subfolder) to get started.";
+    empty.style.display = "flex";
+  }
+}
+
+function selectFolder(folder) {
+  currentFolder = folder;
+  closeBuildPopup();  // avoid showing/polling a different folder's Build state
+  fetchGraphList();
+}
+
+folderSelect.addEventListener("change", () => selectFolder(folderSelect.value));
+
+// ── graphs (scoped to currentFolder) ──────────────────────────────────────────
+async function fetchGraphList() {
+  const res = await fetch(scoped("/api/graphs?planar=1"));
+  const names = await res.json();
+  select.innerHTML = "";
+  for (const name of names) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    select.appendChild(opt);
+  }
+  if (names.length) {
+    select.value = names[0];
+    loadGraph(names[0]);
+  } else {
+    nodes = [];
+    edges = [];
+    empty.textContent = `No planar graphs in Flops/Multi/${currentFolder}/Graphs/`;
+    empty.style.display = "flex";
+  }
+}
+
+async function loadGraph(name) {
+  currentGraphName = name;
+  dual = null;
+  dualFetchFailed = false;
+  matchedEdges = new Set();
+  contractMode = false;
+  contractBtn.classList.remove("active");
+  updateMuLabel();
+  camera.x = 0; camera.y = 0; camera.scale = 1;
+  flopsBtn.textContent = flopsBtnDefaultText;
+  pinned = false;
+  pinBtn.classList.remove("active");
+
+  const res = await fetch(scoped(`/api/graphs/${encodeURIComponent(name)}`));
+  const data = await res.json();
+  currentRemovedCount = typeof data.removed_neg1_neg1_edges === "number" ? data.removed_neg1_neg1_edges : null;
+  const rect = canvas.parentElement.getBoundingClientRect();
+
+  nodes = data.nodes.map(n => {
+    // Seed from the position last saved via the Editor/New-graph page when present --
+    // just a starting point for the physics below to take over from, not a frozen
+    // layout, so a graph that's never been through the editor still falls back to a
+    // random scatter same as before.
+    const hasSavedPos = n.attrs && typeof n.attrs.x === "number" && typeof n.attrs.y === "number";
+    return {
+      id: n.id,
+      label: n.label,
+      x: hasSavedPos ? n.attrs.x : rect.width / 2 + (Math.random() - 0.5) * 100,
+      y: hasSavedPos ? n.attrs.y : rect.height / 2 + (Math.random() - 0.5) * 100,
+      vx: 0,
+      vy: 0,
+    };
+  });
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  edges = data.edges.map(e => ({
+    source: byId.get(e.source),
+    target: byId.get(e.target),
+    label_a: e.label_a,
+    label_b: e.label_b,
+  }));
+
+  empty.style.display = nodes.length ? "none" : "flex";
+  if (animHandle) cancelAnimationFrame(animHandle);
+  tick();
+}
+
+//True once the force layout has settled into a (hopefully non-crossing) shape. The
+//dual's face structure depends on the embedding the current positions describe, so we
+//only ask the server for it once dragging/repulsion has mostly stopped moving nodes —
+//fetching against the initial random scatter would just fail to embed.
+function layoutIsSettled() {
+  if (!nodes.length) return false;
+  let maxSpeed = 0;
+  for (const n of nodes) {
+    maxSpeed = Math.max(maxSpeed, Math.hypot(n.vx, n.vy));
+  }
+  return maxSpeed < 0.3;
+}
+
+//Ask the server to compute the dual from the viewer's current node positions, so the
+//planar embedding it picks matches what's on screen instead of an arbitrary choice.
+async function loadDualFor(name) {
+  const res = await fetch(scoped(`/api/duals/${encodeURIComponent(name)}`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      positions: Object.fromEntries(nodes.map(n => [n.id, [n.x, n.y]])),
+    }),
+  });
+  if (!res.ok) {
+    dualFetchFailed = true;
+    return;
+  }
+  dual = await res.json();
+}
+
+//Compute screen positions for every dual node from the current primal node positions.
+//Inner-face nodes sit at the centroid of their face's boundary nodes ("in the hole").
+//Each outer-face node is the reflection of its (single) neighbor through the midpoint
+//of the primal edge it crosses, so its one dual edge always crosses that primal edge.
+function computeDualPositions() {
+  if (!dual) return new Map();
+  const primalById = new Map(nodes.map(n => [n.id, n]));
+  const positions = new Map();
+
+  for (const dn of dual.nodes) {
+    if (!dn.attrs.boundary) continue;
+    const pts = dn.attrs.boundary.map(id => primalById.get(id)).filter(Boolean);
+    if (!pts.length) continue;
+    positions.set(dn.id, {
+      x: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+      y: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+    });
+  }
+
+  for (const de of dual.edges) {
+    const [u, v] = de.attrs.crosses;
+    const pu = primalById.get(u), pv = primalById.get(v);
+    if (!pu || !pv) continue;
+    const mx = (pu.x + pv.x) / 2, my = (pu.y + pv.y) / 2;
+    const srcKnown = positions.has(de.source), tgtKnown = positions.has(de.target);
+    if (srcKnown && !tgtKnown) {
+      const s = positions.get(de.source);
+      positions.set(de.target, { x: 2 * mx - s.x, y: 2 * my - s.y });
+    } else if (tgtKnown && !srcKnown) {
+      const t = positions.get(de.target);
+      positions.set(de.source, { x: 2 * mx - t.x, y: 2 * my - t.y });
+    } else if (!srcKnown && !tgtKnown) {
+      const dx = pv.x - pu.x, dy = pv.y - pu.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const px = -dy / len, py = dx / len;
+      positions.set(de.source, { x: mx + px * 16, y: my + py * 16 });
+      positions.set(de.target, { x: mx - px * 16, y: my - py * 16 });
+    }
+  }
+
+  return positions;
+}
+
+//Position each half of a dual edge's label toward the primal node it's tied to
+//(label_a -> crosses[0], label_b -> crosses[1]) instead of drawing one combined
+//"(a, b)" string at the dual edge's midpoint. A dual edge crosses its primal edge
+//roughly orthogonally, so "facing" the right primal node means offsetting along the
+//PRIMAL edge's own direction, not the dual edge's.
+function dualLabelPositions(de, primalById) {
+  const [u, v] = de.attrs.crosses;
+  const pu = primalById.get(u), pv = primalById.get(v);
+  if (!pu || !pv) return null;
+  const mx = (pu.x + pv.x) / 2, my = (pu.y + pv.y) / 2;
+  const OFFSET = 22;
+  const ux = pu.x - mx, uy = pu.y - my, ulen = Math.hypot(ux, uy) || 1;
+  const vx = pv.x - mx, vy = pv.y - my, vlen = Math.hypot(vx, vy) || 1;
+  return {
+    a: { x: mx + (ux / ulen) * OFFSET, y: my + (uy / ulen) * OFFSET },
+    b: { x: mx + (vx / vlen) * OFFSET, y: my + (vy / vlen) * OFFSET },
+  };
+}
+
+function tick() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const cx = rect.width / 2, cy = rect.height / 2;
+
+  if (!pinned) {
+    // repulsion between nodes
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j];
+        let dx = a.x - b.x, dy = a.y - b.y;
+        let dist2 = dx * dx + dy * dy || 0.01;
+        const force = 2500 / dist2;
+        const dist = Math.sqrt(dist2);
+        dx /= dist; dy /= dist;
+        a.vx += dx * force; a.vy += dy * force;
+        b.vx -= dx * force; b.vy -= dy * force;
+      }
+      // mild pull toward center so the graph doesn't drift off-screen
+      const n = nodes[i];
+      n.vx += (cx - n.x) * 0.002;
+      n.vy += (cy - n.y) * 0.002;
+    }
+
+    // attraction along edges
+    for (const e of edges) {
+      if (e.source === e.target) continue;
+      let dx = e.target.x - e.source.x, dy = e.target.y - e.source.y;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+      const force = (dist - 140) * 0.01;
+      dx /= dist; dy /= dist;
+      e.source.vx += dx * force; e.source.vy += dy * force;
+      e.target.vx -= dx * force; e.target.vy -= dy * force;
+    }
+
+    for (const n of nodes) {
+      if (n === dragging) { n.vx = 0; n.vy = 0; continue; }
+      n.vx *= 0.85; n.vy *= 0.85;
+      n.x += n.vx; n.y += n.vy;
+    }
+  }
+
+  if (dualMode && !dual && !dualFetchPending && !dualFetchFailed && currentGraphName && layoutIsSettled()) {
+    dualFetchPending = true;
+    loadDualFor(currentGraphName).finally(() => { dualFetchPending = false; });
+  }
+
+  draw();
+  animHandle = requestAnimationFrame(tick);
+}
+
+function draw() {
+  const rect = canvas.parentElement.getBoundingClientRect();
+  ctx.save();
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+
+  ctx.font = "11px -apple-system, system-ui, sans-serif";
+  ctx.textAlign = "center";
+
+  ctx.save();
+  ctx.translate(camera.x, camera.y);
+  ctx.scale(camera.scale, camera.scale);
+
+  for (const e of edges) {
+    const a = e.source, b = e.target;
+    ctx.strokeStyle = "#8888";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    if (!dualMode) {
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      ctx.fillStyle = "#666";
+      ctx.fillText(`(${e.label_a}, ${e.label_b})`, mx, my - 6);
+    }
+  }
+
+  for (const n of nodes) {
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 18, 0, Math.PI * 2);
+    ctx.fillStyle = "#4c8bf5";
+    ctx.fill();
+
+    if (!dualMode) {
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 11px -apple-system, system-ui, sans-serif";
+      ctx.fillText(String(n.id), n.x, n.y + 4);
+
+      ctx.fillStyle = "#333";
+      ctx.font = "11px -apple-system, system-ui, sans-serif";
+      ctx.fillText(String(n.label), n.x, n.y + 32);
+    }
+  }
+
+  if (dualMode && dual) {
+    const dualPos = computeDualPositions();
+    const primalById = new Map(nodes.map(n => [n.id, n]));
+    ctx.font = "11px -apple-system, system-ui, sans-serif";
+
+    for (const de of dual.edges) {
+      const a = dualPos.get(de.source), b = dualPos.get(de.target);
+      if (!a || !b) continue;
+      const matched = matchedEdges.has(edgeKey(de.source, de.target));
+      ctx.strokeStyle = matched ? "#ff9f1a" : "#fff";
+      ctx.lineWidth = matched ? 3 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      ctx.fillStyle = matched ? "#ff9f1a" : "#fff";
+      const lp = dualLabelPositions(de, primalById);
+      if (lp) {
+        ctx.fillText(String(de.label_a), lp.a.x, lp.a.y);
+        ctx.fillText(String(de.label_b), lp.b.x, lp.b.y);
+      }
+    }
+
+    for (const dn of dual.nodes) {
+      const p = dualPos.get(dn.id);
+      if (!p) continue;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, DUAL_NODE_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = "#e74c3c";
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+  ctx.restore();
+}
+
+function nodeAt(px, py) {
+  return nodes.find(n => (n.x - px) ** 2 + (n.y - py) ** 2 <= 18 * 18);
+}
+
+canvas.addEventListener("mousedown", e => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+  const w = toWorld(sx, sy);
+  const hit = nodeAt(w.x, w.y);
+  if (hit) { dragging = hit; return; }
+  panning = true; panLast = { x: sx, y: sy };
+  canvas.style.cursor = "grabbing";
+});
+canvas.addEventListener("mousemove", e => {
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+  if (dragging) {
+    const w = toWorld(sx, sy);
+    dragging.x = w.x; dragging.y = w.y;
+    return;
+  }
+  if (panning) {
+    camera.x += sx - panLast.x;
+    camera.y += sy - panLast.y;
+    panLast = { x: sx, y: sy };
+  }
+});
+
+// Zoom toward the cursor: rescale, then re-solve the pan offset so the world
+// point under the cursor stays under the cursor instead of the view re-centering.
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+  const factor = Math.exp(-e.deltaY * 0.0015);
+  const newScale = Math.min(CAMERA_MAX_SCALE, Math.max(CAMERA_MIN_SCALE, camera.scale * factor));
+  const w = toWorld(sx, sy);
+  camera.scale = newScale;
+  camera.x = sx - w.x * newScale;
+  camera.y = sy - w.y * newScale;
+}, { passive: false });
+
+window.addEventListener("mouseup", () => {
+  if (dragging && dualMode && !dual) dualFetchFailed = false;  // positions changed, worth retrying
+  dragging = null;
+  panning = false;
+  canvas.style.cursor = "grab";
+});
+
+select.addEventListener("change", () => loadGraph(select.value));
+reloadBtn.addEventListener("click", fetchGraphList);
+toggleDualBtn.addEventListener("click", () => {
+  dualMode = !dualMode;
+  toggleDualBtn.classList.toggle("active", dualMode);
+  if (dualMode) dualFetchFailed = false;  // give a freshly-toggled-on view a chance to (re)fetch
+  draw();
+});
+
+//Freeze the force simulation in place. Zeroing velocity on pin (rather than just
+//skipping the integration step going forward) avoids nodes lurching from whatever
+//residual momentum they had the instant physics resumes on unpin.
+pinBtn.addEventListener("click", () => {
+  pinned = !pinned;
+  pinBtn.classList.toggle("active", pinned);
+  if (pinned) {
+    for (const n of nodes) { n.vx = 0; n.vy = 0; }
+  }
+});
+
+//Force a fresh dual computation from wherever the nodes sit right now, discarding
+//whatever was previously displayed/saved instead of reusing the cached `dual`. The
+//server persists the result it computes, so this also becomes the new saved dual.
+reloadCurvesBtn.addEventListener("click", async () => {
+  if (!currentGraphName) return;
+  dual = null;
+  dualFetchFailed = false;
+  if (!dualMode) {
+    dualMode = true;
+    toggleDualBtn.classList.add("active");
+  }
+  await loadDualFor(currentGraphName);
+  draw();
+});
+
+contractBtn.addEventListener("click", async () => {
+  contractMode = !contractMode;
+  contractBtn.classList.toggle("active", contractMode);
+
+  if (!contractMode) {
+    matchedEdges = new Set();
+    updateMuLabel();
+    draw();
+    return;
+  }
+
+  if (!dual && currentGraphName) await loadDualFor(currentGraphName);
+  if (!dual) { contractMode = false; contractBtn.classList.remove("active"); return; }
+  if (!dualMode) { dualMode = true; toggleDualBtn.classList.add("active"); }
+
+  const candidates = dual.edges.filter(
+    e => String(e.label_a) === "-1" && String(e.label_b) === "-1"
+  );
+  const res = await fetch("/api/match", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ edges: candidates.map(e => [e.source, e.target]) }),
+  });
+  const { matching } = await res.json();
+  matchedEdges = new Set(matching.map(([u, v]) => edgeKey(u, v)));
+  updateMuLabel();
+  draw();
+});
+
+//Rebuild the flop search space from the current on-screen layout before handing off
+//to the Flops viewer, so it identifies diamonds and computes duals against the same
+//embedding shown here instead of an arbitrary one picked fresh at each step there.
+//Both the build request and the handoff URL carry `multi` so the Flops viewer keeps
+//operating against this same folder's Search/ directory.
+const flopsBtn = document.getElementById("flops-btn");
+const flopsBtnDefaultText = flopsBtn.textContent;
+
+async function rebuildAndOpenSearch(name) {
+  flopsBtn.disabled = true;
+  flopsBtn.textContent = "Building…";
+  try {
+    const res = await fetch(scoped(`/api/search/${encodeURIComponent(name)}`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        positions: Object.fromEntries(nodes.map(n => [n.id, [n.x, n.y]])),
+      }),
+    });
+    if (!res.ok) {
+      alert("Could not build the flop search space.");
+      flopsBtn.textContent = flopsBtnDefaultText;
+      return;
+    }
+    const data = await res.json();
+    if (data.capped) {
+      // Search hit the node cap and stopped early — leave this on the button
+      // instead of navigating away, so the user actually sees it happened. Since
+      // there was no redirect, build_search_space never marked this "complete", so
+      // the next Flops click will just silently rebuild again rather than asking.
+      flopsBtn.textContent = "Cap Reached";
+      return;
+    }
+    window.location.href = `/flops?name=${encodeURIComponent(name)}&multi=${encodeURIComponent(currentFolder)}`;
+  } finally {
+    flopsBtn.disabled = false;
+  }
+}
+
+flopsBtn.addEventListener("click", async () => {
+  if (!currentGraphName) return;
+  const name = currentGraphName;
+
+  const statusRes = await fetch(scoped(`/api/search/${encodeURIComponent(name)}/status`));
+  if (statusRes.ok) {
+    const { complete } = await statusRes.json();
+    if (complete) {
+      const useExisting = await showChoice(
+        "Existing Flop Search Graph",
+        "A search graph was already fully built for this graph. Use it, or generate a new one?",
+        "Generate New", "Use Existing"
+      );
+      if (useExisting) {
+        window.location.href = `/flops?name=${encodeURIComponent(name)}&multi=${encodeURIComponent(currentFolder)}`;
+        return;
+      }
+    }
+  }
+
+  await rebuildAndOpenSearch(name);
+});
+
+//Hand the current on-screen layout to the Flop Tree viewer via sessionStorage (a plain
+//navigation can't carry a POST body) -- read once and discarded there, so it only ever
+//seeds a *fresh* tree; continuing an existing one reuses the embedding already stored
+//in that tree's tree.json instead. The storage key is scoped by folder too, so the
+//same graph name in a different folder (or outside any folder) never collides.
+const flopsTreeBtn = document.getElementById("flops-tree-btn");
+flopsTreeBtn.addEventListener("click", () => {
+  if (!currentGraphName) return;
+  const positions = Object.fromEntries(nodes.map(n => [n.id, [n.x, n.y]]));
+  sessionStorage.setItem(`flopTreePositions:${currentFolder}:${currentGraphName}`, JSON.stringify(positions));
+  window.location.href = `/flops-tree?name=${encodeURIComponent(currentGraphName)}&multi=${encodeURIComponent(currentFolder)}`;
+});
+
+//Folder-wide μ stats -- see compute_folder_stats (search.py) for what's computed.
+//Unlike the other buttons this only needs a folder, not a specific graph, selected.
+const statsBtn = document.getElementById("stats-btn");
+const statsBtnDefaultText = statsBtn.textContent;
+statsBtn.addEventListener("click", async () => {
+  if (!currentFolder) return;
+  statsBtn.disabled = true;
+  statsBtn.textContent = "Loading…";
+  try {
+    const res = await fetch(scoped("/api/stats"));
+    if (!res.ok) { alert("Could not compute stats."); return; }
+    const data = await res.json();
+
+    const lines = [];
+    if (data.max_mu === null) {
+      lines.push({ text: "No planar graphs found in this folder." });
+    } else {
+      lines.push({ text: `Max μ: ${data.max_mu} for ${data.max_mu_names.join(", ")}` });
+    }
+    // Always show whatever's computable from the search spaces that currently exist
+    // -- blank after the colon if none do yet -- and additionally warn in red
+    // whenever some graph's search space isn't done, rather than hiding the number.
+    lines.push({
+      text: data.max_mu_flops === null
+        ? "Max μ (up to flops): "
+        : `Max μ (up to flops): ${data.max_mu_flops} for ${data.max_mu_flops_names.join(", ")}`,
+    });
+    if (!data.flops_complete) {
+      lines.push({ text: "Not all Flops have been generated", red: true });
+    }
+    await showInfo("Folder Stats", lines);
+  } finally {
+    statsBtn.disabled = false;
+    statsBtn.textContent = statsBtnDefaultText;
+  }
+});
+
+// ── Build popup ────────────────────────────────────────────────────────────────
+const buildBtn = document.getElementById("build-btn");
+const buildBackdrop = document.getElementById("build-backdrop");
+const buildCloseBtn = document.getElementById("build-close");
+const buildDualsBtn = document.getElementById("build-duals-btn");
+const buildDualsResult = document.getElementById("build-duals-result");
+const buildFlopsBtn = document.getElementById("build-flops-btn");
+const buildFlopsSkipBtn = document.getElementById("build-flops-skip-btn");
+const buildFlopsProgress = document.getElementById("build-flops-progress");
+
+let buildFlopsPollHandle = null;
+
+function openBuildPopup() {
+  if (!currentFolder) return;
+  buildDualsResult.textContent = "";
+  buildBackdrop.style.display = "flex";
+  refreshFlopsStatus();
+  if (buildFlopsPollHandle) clearInterval(buildFlopsPollHandle);
+  buildFlopsPollHandle = setInterval(refreshFlopsStatus, 1000);
+}
+
+//"Compute Flops" keeps running server-side for this folder even after the popup
+//closes (see server.py's FlopsBuildJob) -- closing here only stops *polling* it, not
+//the job itself. Reopening the popup (or switching back to this folder later) picks
+//the live status back up via refreshFlopsStatus.
+function closeBuildPopup() {
+  buildBackdrop.style.display = "none";
+  if (buildFlopsPollHandle) { clearInterval(buildFlopsPollHandle); buildFlopsPollHandle = null; }
+}
+
+buildBtn.addEventListener("click", openBuildPopup);
+buildCloseBtn.addEventListener("click", closeBuildPopup);
+
+buildDualsBtn.addEventListener("click", async () => {
+  const prevText = buildDualsBtn.textContent;
+  buildDualsBtn.disabled = true;
+  buildDualsBtn.textContent = "Computing…";
+  buildDualsResult.textContent = "";
+  try {
+    const res = await fetch(scoped("/api/build-duals"), { method: "POST" });
+    if (!res.ok) { buildDualsResult.textContent = "Failed to compute duals."; return; }
+    const data = await res.json();
+    const total = data.computed.length + data.failed.length;
+    buildDualsResult.textContent = data.failed.length
+      ? `${data.computed.length}/${total} computed, ${data.failed.length} failed: ${data.failed.join(", ")}`
+      : `${data.computed.length}/${total} computed.`;
+  } finally {
+    buildDualsBtn.disabled = false;
+    buildDualsBtn.textContent = prevText;
+  }
+});
+
+function renderFlopsStatus(status) {
+  buildFlopsBtn.classList.toggle("danger", status.running);
+  buildFlopsBtn.textContent = status.running ? "Stop" : "Compute Flops";
+  buildFlopsSkipBtn.style.display = status.running ? "" : "none";
+  const lines = [];
+  if (status.running) {
+    lines.push(`Working on: ${status.current ?? "…"}`);
+  }
+  if (status.last_completed) {
+    lines.push(`Last completed: ${status.last_completed}`);
+  }
+  if (!status.running && status.done) {
+    lines.push("Done.");
+  }
+  buildFlopsProgress.textContent = lines.join("  ·  ");
+}
+
+async function refreshFlopsStatus() {
+  if (!currentFolder) return;
+  const res = await fetch(scoped("/api/build-flops-status"));
+  if (!res.ok) return;
+  renderFlopsStatus(await res.json());
+}
+
+//A single button that starts the job when idle and stops it when running -- the
+//"Stop" branch requests cancellation but doesn't assume it's instant; the ongoing
+//poll (see openBuildPopup) picks up "running: false" once the job actually finishes
+//cleaning up the graph it was mid-build on.
+buildFlopsBtn.addEventListener("click", async () => {
+  if (!currentFolder) return;
+  const stopping = buildFlopsBtn.classList.contains("danger");
+  const res = await fetch(scoped(stopping ? "/api/build-flops-stop" : "/api/build-flops-start"), { method: "POST" });
+  if (res.ok) renderFlopsStatus(await res.json());
+});
+
+//Aborts and discards just the graph currently building, then lets the job move on to
+//the next one -- it stays incomplete for a future Compute Flops run to pick back up.
+buildFlopsSkipBtn.addEventListener("click", async () => {
+  if (!currentFolder) return;
+  const res = await fetch(scoped("/api/build-flops-skip"), { method: "POST" });
+  if (res.ok) renderFlopsStatus(await res.json());
+});
+
+fetchFolderList();
+</script>
+</body>
+</html>

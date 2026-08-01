@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+
+# OS
+.DS_Store
+
+# Generated/derived data: duals, flop search spaces, and flop trees are all
+# rebuilt on demand from a graph's own Graphs/ folder (top-level or under
+# Multi/<name>/), so none of it needs to be tracked. Graphs/ folders
+# themselves are never ignored -- they're the actual graph definitions, not
+# something the app can regenerate on its own.
+/Duals/
+/Search/
+/Tree/
+Multi/*/Duals/
+Multi/*/Search/
+Multi/*/Tree/

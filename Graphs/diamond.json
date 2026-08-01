@@ -1,0 +1,73 @@
+{
+  "nodes": [
+    {
+      "id": "a",
+      "label": "Left",
+      "attrs": {
+        "x": 500.0,
+        "y": 240.0
+      }
+    },
+    {
+      "id": "b",
+      "label": "Top",
+      "attrs": {
+        "x": 660.0,
+        "y": 400.0
+      }
+    },
+    {
+      "id": "c",
+      "label": "Right",
+      "attrs": {
+        "x": 500.0,
+        "y": 560.0
+      }
+    },
+    {
+      "id": "d",
+      "label": "Bottom",
+      "attrs": {
+        "x": 340.0,
+        "y": 400.0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "a",
+      "target": "b",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "d",
+      "target": "a",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "a",
+      "target": "c",
+      "label_a": -1,
+      "label_b": -1,
+      "attrs": {}
+    },
+    {
+      "source": "b",
+      "target": "c",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    },
+    {
+      "source": "c",
+      "target": "d",
+      "label_a": 0,
+      "label_b": 0,
+      "attrs": {}
+    }
+  ]
+}

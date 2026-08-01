@@ -1,0 +1,1031 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flops Viewer</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    font-family: -apple-system, system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 1rem;
+    border-bottom: 1px solid #8884;
+  }
+  header h1 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin: 0;
+    margin-right: auto;
+  }
+  a.back {
+    font-size: 0.85rem;
+    text-decoration: none;
+    color: inherit;
+    opacity: 0.7;
+    margin-right: 0.5rem;
+  }
+  button {
+    font-size: 0.9rem;
+    padding: 0.35rem 0.7rem;
+    border: 1px solid #8884;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  button.active {
+    background: #4c8bf5;
+    border-color: #4c8bf5;
+    color: #fff;
+  }
+  button.warn {
+    border-color: #e74c3c;
+    color: #e74c3c;
+  }
+  #canvas-wrap {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hint, #mu-label {
+    position: absolute;
+    font-size: 0.8rem;
+    pointer-events: none;
+  }
+  #hint { top: 0.5rem; left: 0.5rem; color: #888; }
+  #mu-label { top: 0.6rem; right: 0.8rem; font-size: 1rem; font-weight: 600; color: #ff9f1a; }
+  #split-wrap {
+    flex: 1;
+    display: none;
+    overflow: hidden;
+  }
+  .split-panel {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+    border-right: 1px solid #8884;
+  }
+  .split-panel:last-child { border-right: none; }
+  .split-panel canvas { display: block; width: 100%; height: 100%; }
+  .split-mu-label {
+    position: absolute;
+    top: 0.6rem; right: 0.8rem;
+    font-size: 1rem; font-weight: 600; color: #ff9f1a;
+    pointer-events: none;
+  }
+  #modal-backdrop {
+    position: fixed; inset: 0; background: #0006;
+    display: none; align-items: center; justify-content: center;
+  }
+  #modal {
+    background: canvas; color: canvastext;
+    border-radius: 8px; padding: 1.2rem;
+    min-width: 240px; max-width: 320px;
+    box-shadow: 0 4px 24px #0005;
+    display: flex; flex-direction: column; gap: 0.6rem;
+  }
+  #modal h2 { font-size: 0.95rem; margin: 0 0 0.3rem; }
+  #modal p  { font-size: 0.85rem; margin: 0; opacity: 0.85; }
+  #modal .actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.4rem; }
+</style>
+</head>
+<body>
+  <header>
+    <a class="back" id="back-link" href="/toric">&larr; Toric</a>
+    <h1 id="page-title">Flops Viewer</h1>
+    <button id="zoom-out" class="warn" style="display:none">Zoom Out</button>
+    <button id="toggle-dual" style="display:none">Curves</button>
+    <button id="contract" style="display:none">Contract</button>
+    <button id="pin">Pin</button>
+  </header>
+  <div id="canvas-wrap">
+    <canvas id="canvas"></canvas>
+    <div id="hint"></div>
+    <div id="mu-label"></div>
+  </div>
+  <div id="split-wrap">
+    <div class="split-panel">
+      <canvas id="canvas-left"></canvas>
+      <div class="split-mu-label" id="mu-label-left"></div>
+    </div>
+    <div class="split-panel">
+      <canvas id="canvas-right"></canvas>
+      <div class="split-mu-label" id="mu-label-right"></div>
+    </div>
+  </div>
+  <div id="modal-backdrop"><div id="modal"></div></div>
+
+<script>
+const graphName = new URLSearchParams(window.location.search).get("name");
+if (!graphName) window.location.href = "/toric";
+//Which Flops/Multi/<folder> (if any) this search space was built in -- carried
+//through from the Toric Multiview page's own "Flops" button, and appended to every
+//API call below so the whole page reads/writes that folder's Search/ instead of the
+//global one.
+const multiFolder = new URLSearchParams(window.location.search).get("multi");
+function scoped(path) {
+  if (!multiFolder) return path;
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}multi=${encodeURIComponent(multiFolder)}`;
+}
+if (multiFolder) {
+  document.getElementById("back-link").href = `/toric-multi`;
+  document.getElementById("page-title").textContent = `Flops Viewer — ${multiFolder}`;
+}
+
+const canvasWrap = document.getElementById("canvas-wrap");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const hint = document.getElementById("hint");
+const muLabel = document.getElementById("mu-label");
+const zoomOutBtn = document.getElementById("zoom-out");
+const toggleDualBtn = document.getElementById("toggle-dual");
+const contractBtn = document.getElementById("contract");
+const pinBtn = document.getElementById("pin");
+const modalBackdrop = document.getElementById("modal-backdrop");
+const modal = document.getElementById("modal");
+const splitWrap = document.getElementById("split-wrap");
+
+const NODE_R = 18;
+const DUAL_NODE_R = 4;
+
+// ── search graph state ──────────────────────────────────────────────────────
+let searchNodes = [];   // {id, label, x, y, vx, vy} — label is the graph's μ
+let searchEdges = [];   // {source: nodeObj, target: nodeObj}
+let lastZoomedIdx = null;
+let maxMu = 0;           // largest μ across all search-space nodes
+//The root graph's optional "removed_neg1_neg1_edges" (see the TT4v2-style variant
+//files) -- null when it has no such field, in which case every μ display below falls
+//back to its old plain form. A flop only swaps a diagonal, never touches which of the
+//original boundary edges were removed to build the root, so this one value applies
+//uniformly to every node in the whole search space.
+let rootRemovedCount = null;
+
+function muText(prefix, raw) {
+  if (rootRemovedCount === null) return `${prefix} = ${raw}`;
+  return `${prefix} = ${raw} (${raw + rootRemovedCount})`;
+}
+
+// ── zoomed-in state ─────────────────────────────────────────────────────────
+let zoomedIn = false;
+let currentNodeIdx = null;   // integer id of the zoomed node
+let primalNodes = [];
+let primalEdges = [];
+let dual = null;
+let dualMode = false;
+let contractMode = false;
+let matchedEdges = new Set();
+
+let animHandle = null;
+let dragging = null;
+let nodeWasDragged = false;
+let pinned = false;  // when true, the force simulation is frozen -- only manual dragging moves nodes
+
+// ── camera (pan/zoom) — search graph and zoomed-in primal graph each keep ──────
+// their own independent camera, so zooming out to the search graph restores
+// whatever pan/zoom the search view had, and zooming into a (possibly different)
+// node's graph always starts that graph fresh at identity.
+const searchCamera = { x: 0, y: 0, scale: 1 };
+const primalCamera = { x: 0, y: 0, scale: 1 };
+const CAMERA_MIN_SCALE = 0.1;
+const CAMERA_MAX_SCALE = 6;
+let panning = false;
+let panLast = null;
+let panWasMoved = false;
+
+function activeCamera() { return zoomedIn ? primalCamera : searchCamera; }
+
+function toWorld(sx, sy, camera) {
+  return { x: (sx - camera.x) / camera.scale, y: (sy - camera.y) / camera.scale };
+}
+
+// ── split view (click an edge to see the two graphs it connects, side by side) ──
+// A fully separate, self-contained state track from the single-node zoom above --
+// each side is a "panel" bundling everything the single-node view keeps as loose
+// globals (its own camera, nodes/edges, dual, Contract matching, drag/pan state) so
+// the two sides never interfere with each other, while dualMode/contractMode/pinned
+// stay the single shared flags they already are, so the header buttons act on both
+// panels at once without being duplicated.
+let splitMode = false;
+
+function makePanel(canvasEl, muLabelEl) {
+  return {
+    canvas: canvasEl, ctx: canvasEl.getContext("2d"), muLabel: muLabelEl,
+    camera: { x: 0, y: 0, scale: 1 },
+    nodes: [], edges: [],
+    graphId: null,
+    dual: null,
+    matchedEdges: new Set(),
+    highlightEdge: null,   // [u, v] node-id pair -- the diagonal that was flopped
+    dragging: null, nodeWasDragged: false,
+    panning: false, panLast: null, panWasMoved: false,
+  };
+}
+const leftPanel  = makePanel(document.getElementById("canvas-left"),  document.getElementById("mu-label-left"));
+const rightPanel = makePanel(document.getElementById("canvas-right"), document.getElementById("mu-label-right"));
+
+function canvasPosFor(canvasEl, e) {
+  const r = canvasEl.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
+//Minimum distance from point (px,py) to the segment a-b, for edge hit-testing.
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  let t = lenSq ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// ── canvas ──────────────────────────────────────────────────────────────────
+//Only resizes whichever canvas(es) are actually visible right now -- resizing one
+//that's currently display:none would read its parent's collapsed (0x0) bounding
+//rect and permanently zero its dimensions until explicitly resized again, which
+//previously broke the search graph after zoomInEdge (it hides canvas-wrap and
+//resized while hidden) followed by Zoom Out (which never resized it back).
+function resizeCanvas() {
+  if (!splitMode) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    canvas.width  = rect.width  * devicePixelRatio;
+    canvas.height = rect.height * devicePixelRatio;
+    canvas.style.width  = rect.width  + "px";
+    canvas.style.height = rect.height + "px";
+  }
+  if (splitMode) {
+    for (const panel of [leftPanel, rightPanel]) {
+      const r = panel.canvas.parentElement.getBoundingClientRect();
+      panel.canvas.width  = r.width  * devicePixelRatio;
+      panel.canvas.height = r.height * devicePixelRatio;
+      panel.canvas.style.width  = r.width  + "px";
+      panel.canvas.style.height = r.height + "px";
+    }
+  }
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+canvas.style.cursor = "grab";
+leftPanel.canvas.style.cursor = "grab";
+rightPanel.canvas.style.cursor = "grab";
+
+// ── modal helper ─────────────────────────────────────────────────────────────
+function showConfirm(title, message) {
+  return new Promise(resolve => {
+    modal.innerHTML = "";
+    const h = document.createElement("h2"); h.textContent = title; modal.appendChild(h);
+    const p = document.createElement("p");  p.textContent = message; modal.appendChild(p);
+    const actions = document.createElement("div"); actions.className = "actions";
+    const cancelBtn = document.createElement("button"); cancelBtn.textContent = "Cancel";
+    const confirmBtn = document.createElement("button"); confirmBtn.textContent = "OK"; confirmBtn.className = "active";
+    actions.append(cancelBtn, confirmBtn); modal.appendChild(actions);
+    function close(v) { modalBackdrop.style.display = "none"; resolve(v); }
+    cancelBtn.addEventListener("click", () => close(false));
+    confirmBtn.addEventListener("click", () => close(true));
+    modalBackdrop.style.display = "flex";
+  });
+}
+
+function edgeKey(u, v) { return [String(u), String(v)].sort().join("|"); }
+
+function updateMuLabel() {
+  if (!zoomedIn) {
+    muLabel.textContent = searchNodes.length ? muText("max μ", maxMu) : "";
+    return;
+  }
+  if (splitMode) {
+    leftPanel.muLabel.textContent  = contractMode ? muText("μ", leftPanel.matchedEdges.size)  : "";
+    rightPanel.muLabel.textContent = contractMode ? muText("μ", rightPanel.matchedEdges.size) : "";
+    return;
+  }
+  muLabel.textContent = contractMode ? muText("μ", matchedEdges.size) : "";
+}
+
+// ── load search graph ────────────────────────────────────────────────────────
+async function loadSearchGraph() {
+  hint.textContent = "Building search space…";
+  const [res, rootRes] = await Promise.all([
+    fetch(scoped(`/api/search/${encodeURIComponent(graphName)}`)),
+    fetch(scoped(`/api/graphs/${encodeURIComponent(graphName)}`)),
+  ]);
+  if (!res.ok) { hint.textContent = "Failed to load search space."; return; }
+  const data = await res.json();
+  if (rootRes.ok) {
+    const rootData = await rootRes.json();
+    rootRemovedCount = typeof rootData.removed_neg1_neg1_edges === "number" ? rootData.removed_neg1_neg1_edges : null;
+  }
+
+  const rect = canvas.parentElement.getBoundingClientRect();
+  searchNodes = data.nodes.map(n => ({
+    id: n.id,
+    label: n.label,   // μ of this node's graph
+    x: rect.width  / 2 + (Math.random() - 0.5) * 200,
+    y: rect.height / 2 + (Math.random() - 0.5) * 200,
+    vx: 0, vy: 0,
+  }));
+  const byId = new Map(searchNodes.map(n => [n.id, n]));
+  searchEdges = data.edges
+    .map(e => ({ source: byId.get(e.source), target: byId.get(e.target) }))
+    .filter(e => e.source && e.target);
+
+  maxMu = searchNodes.length ? Math.max(...searchNodes.map(n => n.label)) : 0;
+  updateMuLabel();
+
+  hint.textContent = "Click a node to zoom in";
+  if (animHandle) cancelAnimationFrame(animHandle);
+  tick();
+}
+
+// ── zoom in/out ──────────────────────────────────────────────────────────────
+async function zoomIn(nodeId) {
+  const res = await fetch(scoped(`/api/search/${encodeURIComponent(graphName)}/graphs/${nodeId}`));
+  if (!res.ok) return;
+  const data = await res.json();
+
+  currentNodeIdx = nodeId;
+  lastZoomedIdx  = nodeId;
+  zoomedIn = true;
+  splitMode = false;
+  canvasWrap.style.display = "";
+  splitWrap.style.display = "none";
+  primalCamera.x = 0; primalCamera.y = 0; primalCamera.scale = 1;
+
+  // reset zoomed-view state
+  dual = null; dualMode = false; contractMode = false; matchedEdges = new Set();
+  toggleDualBtn.classList.remove("active");
+  contractBtn.classList.remove("active");
+  pinned = false;
+  pinBtn.classList.remove("active");
+  updateMuLabel();
+  zoomOutBtn.style.display = "";
+  toggleDualBtn.style.display = "";
+  contractBtn.style.display = "";
+  hint.textContent = "";
+
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const cx = rect.width / 2, cy = rect.height / 2;
+  const radius = Math.min(cx, cy) * 0.6;
+  // A flop never adds, removes, or moves a node -- only swaps one diamond's diagonal
+  // -- so every search-space node's graph carries the same on-screen layout the whole
+  // search was built from (see _with_positions in search.py). Seed from that instead
+  // of the circular fallback layout when it's present.
+  primalNodes = data.nodes.map((n, i) => {
+    const hasSavedPos = n.attrs && typeof n.attrs.x === "number" && typeof n.attrs.y === "number";
+    if (hasSavedPos) return { id: n.id, label: n.label, x: n.attrs.x, y: n.attrs.y, vx: 0, vy: 0 };
+    const angle = (i / Math.max(data.nodes.length, 1)) * 2 * Math.PI;
+    return { id: n.id, label: n.label, x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle), vx: 0, vy: 0 };
+  });
+  const byId = new Map(primalNodes.map(n => [n.id, n]));
+  primalEdges = data.edges.map(e => ({
+    source: byId.get(e.source), target: byId.get(e.target),
+    label_a: e.label_a, label_b: e.label_b,
+  }));
+
+  if (animHandle) cancelAnimationFrame(animHandle);
+  tick();
+}
+
+function zoomOut() {
+  zoomedIn = false;
+  splitMode = false;
+  currentNodeIdx = null;
+  dual = null; dualMode = false; contractMode = false; matchedEdges = new Set();
+  toggleDualBtn.classList.remove("active");
+  contractBtn.classList.remove("active");
+  pinned = false;
+  pinBtn.classList.remove("active");
+  updateMuLabel();
+  zoomOutBtn.style.display = "none";
+  toggleDualBtn.style.display = "none";
+  contractBtn.style.display = "none";
+  canvasWrap.style.display = "";
+  splitWrap.style.display = "none";
+  resizeCanvas();
+  hint.textContent = "Click a node to zoom in";
+  if (animHandle) cancelAnimationFrame(animHandle);
+  tick();
+}
+
+zoomOutBtn.addEventListener("click", zoomOut);
+
+//Seed one split-view panel's nodes/edges from a fetched search-space graph, using the
+//same saved-position-else-circular-fallback seeding as the single-node zoomIn above.
+function setupPanel(panel, graphId, data) {
+  panel.graphId = graphId;
+  panel.camera.x = 0; panel.camera.y = 0; panel.camera.scale = 1;
+  panel.dual = null;
+  panel.matchedEdges = new Set();
+  panel.dragging = null;
+
+  const rect = panel.canvas.parentElement.getBoundingClientRect();
+  const cx = rect.width / 2, cy = rect.height / 2;
+  const radius = Math.min(cx, cy) * 0.6;
+  panel.nodes = data.nodes.map((n, i) => {
+    const hasSavedPos = n.attrs && typeof n.attrs.x === "number" && typeof n.attrs.y === "number";
+    if (hasSavedPos) return { id: n.id, label: n.label, x: n.attrs.x, y: n.attrs.y, vx: 0, vy: 0 };
+    const angle = (i / Math.max(data.nodes.length, 1)) * 2 * Math.PI;
+    return { id: n.id, label: n.label, x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle), vx: 0, vy: 0 };
+  });
+  const byId = new Map(panel.nodes.map(n => [n.id, n]));
+  panel.edges = data.edges.map(e => ({
+    source: byId.get(e.source), target: byId.get(e.target),
+    label_a: e.label_a, label_b: e.label_b,
+  }));
+}
+
+//Click an edge in the search graph -> show the two graphs it connects side by side,
+//each highlighting the diagonal that was actually flopped to get from one to the
+//other. A flop only ever swaps one diagonal for another and leaves every other edge
+//in place, so that diagonal is exactly the one edge present in one graph's edge list
+//but not the other's.
+async function zoomInEdge(leftId, rightId) {
+  const [leftRes, rightRes] = await Promise.all([
+    fetch(scoped(`/api/search/${encodeURIComponent(graphName)}/graphs/${leftId}`)),
+    fetch(scoped(`/api/search/${encodeURIComponent(graphName)}/graphs/${rightId}`)),
+  ]);
+  if (!leftRes.ok || !rightRes.ok) return;
+  const [leftData, rightData] = await Promise.all([leftRes.json(), rightRes.json()]);
+
+  zoomedIn = true;
+  splitMode = true;
+  currentNodeIdx = null;
+  canvasWrap.style.display = "none";
+  splitWrap.style.display = "flex";
+
+  dualMode = false; contractMode = false;
+  toggleDualBtn.classList.remove("active");
+  contractBtn.classList.remove("active");
+  pinned = false;
+  pinBtn.classList.remove("active");
+  zoomOutBtn.style.display = "";
+  toggleDualBtn.style.display = "";
+  contractBtn.style.display = "";
+  hint.textContent = "";
+
+  setupPanel(leftPanel, leftId, leftData);
+  setupPanel(rightPanel, rightId, rightData);
+
+  const leftKeys  = new Set(leftData.edges.map(e => edgeKey(e.source, e.target)));
+  const rightKeys = new Set(rightData.edges.map(e => edgeKey(e.source, e.target)));
+  const oldDiagonal = leftData.edges.find(e => !rightKeys.has(edgeKey(e.source, e.target)));
+  const newDiagonal = rightData.edges.find(e => !leftKeys.has(edgeKey(e.source, e.target)));
+  leftPanel.highlightEdge  = oldDiagonal ? [oldDiagonal.source, oldDiagonal.target] : null;
+  rightPanel.highlightEdge = newDiagonal ? [newDiagonal.source, newDiagonal.target] : null;
+
+  updateMuLabel();
+  resizeCanvas();
+  if (animHandle) cancelAnimationFrame(animHandle);
+  tick();
+}
+
+// ── dual helpers (zoomed-in) ─────────────────────────────────────────────────
+async function loadDualFor(nodeId) {
+  const res = await fetch(scoped(`/api/search/${encodeURIComponent(graphName)}/duals/${nodeId}`));
+  if (!res.ok) { alert("Could not compute dual."); dual = null; return; }
+  dual = await res.json();
+}
+
+async function loadDualForPanel(panel) {
+  const res = await fetch(scoped(`/api/search/${encodeURIComponent(graphName)}/duals/${panel.graphId}`));
+  if (!res.ok) { alert("Could not compute dual."); panel.dual = null; return; }
+  panel.dual = await res.json();
+}
+
+function computeDualPositionsForPanel(panel) {
+  if (!panel.dual) return new Map();
+  const primalById = new Map(panel.nodes.map(n => [n.id, n]));
+  const positions = new Map();
+  for (const dn of panel.dual.nodes) {
+    if (!dn.attrs.boundary) continue;
+    const pts = dn.attrs.boundary.map(id => primalById.get(id)).filter(Boolean);
+    if (!pts.length) continue;
+    positions.set(dn.id, { x: pts.reduce((s,p)=>s+p.x,0)/pts.length, y: pts.reduce((s,p)=>s+p.y,0)/pts.length });
+  }
+  for (const de of panel.dual.edges) {
+    const [u, v] = de.attrs.crosses;
+    const pu = primalById.get(u), pv = primalById.get(v);
+    if (!pu || !pv) continue;
+    const mx = (pu.x+pv.x)/2, my = (pu.y+pv.y)/2;
+    const sk = positions.has(de.source), tk = positions.has(de.target);
+    if (sk && !tk) { const s = positions.get(de.source); positions.set(de.target, {x:2*mx-s.x, y:2*my-s.y}); }
+    else if (tk && !sk) { const t = positions.get(de.target); positions.set(de.source, {x:2*mx-t.x, y:2*my-t.y}); }
+    else if (!sk && !tk) {
+      const dx=pv.x-pu.x, dy=pv.y-pu.y, len=Math.hypot(dx,dy)||1;
+      const px=-dy/len, py=dx/len;
+      positions.set(de.source, {x:mx+px*16, y:my+py*16});
+      positions.set(de.target, {x:mx-px*16, y:my-py*16});
+    }
+  }
+  return positions;
+}
+
+function computeDualPositions() {
+  if (!dual) return new Map();
+  const primalById = new Map(primalNodes.map(n => [n.id, n]));
+  const positions = new Map();
+  for (const dn of dual.nodes) {
+    if (!dn.attrs.boundary) continue;
+    const pts = dn.attrs.boundary.map(id => primalById.get(id)).filter(Boolean);
+    if (!pts.length) continue;
+    positions.set(dn.id, { x: pts.reduce((s,p)=>s+p.x,0)/pts.length, y: pts.reduce((s,p)=>s+p.y,0)/pts.length });
+  }
+  for (const de of dual.edges) {
+    const [u, v] = de.attrs.crosses;
+    const pu = primalById.get(u), pv = primalById.get(v);
+    if (!pu || !pv) continue;
+    const mx = (pu.x+pv.x)/2, my = (pu.y+pv.y)/2;
+    const sk = positions.has(de.source), tk = positions.has(de.target);
+    if (sk && !tk) { const s = positions.get(de.source); positions.set(de.target, {x:2*mx-s.x, y:2*my-s.y}); }
+    else if (tk && !sk) { const t = positions.get(de.target); positions.set(de.source, {x:2*mx-t.x, y:2*my-t.y}); }
+    else if (!sk && !tk) {
+      const dx=pv.x-pu.x, dy=pv.y-pu.y, len=Math.hypot(dx,dy)||1;
+      const px=-dy/len, py=dx/len;
+      positions.set(de.source, {x:mx+px*16, y:my+py*16});
+      positions.set(de.target, {x:mx-px*16, y:my-py*16});
+    }
+  }
+  return positions;
+}
+
+//Position each half of a dual edge's label toward the primal node it's tied to
+//(label_a -> crosses[0], label_b -> crosses[1]) instead of drawing one combined
+//"(a, b)" string at the dual edge's midpoint. A dual edge crosses its primal edge
+//roughly orthogonally, so "facing" the right primal node means offsetting along the
+//PRIMAL edge's own direction, not the dual edge's.
+function dualLabelPositions(de, primalById) {
+  const [u, v] = de.attrs.crosses;
+  const pu = primalById.get(u), pv = primalById.get(v);
+  if (!pu || !pv) return null;
+  const mx = (pu.x + pv.x) / 2, my = (pu.y + pv.y) / 2;
+  const OFFSET = 22;
+  const ux = pu.x - mx, uy = pu.y - my, ulen = Math.hypot(ux, uy) || 1;
+  const vx = pv.x - mx, vy = pv.y - my, vlen = Math.hypot(vx, vy) || 1;
+  return {
+    a: { x: mx + (ux / ulen) * OFFSET, y: my + (uy / ulen) * OFFSET },
+    b: { x: mx + (vx / vlen) * OFFSET, y: my + (vy / vlen) * OFFSET },
+  };
+}
+
+// ── physics tick ─────────────────────────────────────────────────────────────
+function tick() {
+  if (!zoomedIn)        tickSearch();
+  else if (!splitMode)  tickPrimal();
+  else                  { tickPanel(leftPanel); tickPanel(rightPanel); }
+  draw();
+  animHandle = requestAnimationFrame(tick);
+}
+
+function tickSearch() {
+  if (pinned) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const cx = rect.width/2, cy = rect.height/2;
+  for (let i = 0; i < searchNodes.length; i++) {
+    for (let j = i+1; j < searchNodes.length; j++) {
+      const a = searchNodes[i], b = searchNodes[j];
+      let dx = a.x-b.x, dy = a.y-b.y;
+      const dist2 = dx*dx+dy*dy||0.01, dist = Math.sqrt(dist2);
+      const f = 3500/dist2; dx/=dist; dy/=dist;
+      a.vx+=dx*f; a.vy+=dy*f; b.vx-=dx*f; b.vy-=dy*f;
+    }
+    const n = searchNodes[i];
+    n.vx += (cx-n.x)*0.002; n.vy += (cy-n.y)*0.002;
+  }
+  for (const e of searchEdges) {
+    if (e.source===e.target) continue;
+    let dx=e.target.x-e.source.x, dy=e.target.y-e.source.y;
+    const dist=Math.sqrt(dx*dx+dy*dy)||0.01, f=(dist-120)*0.01;
+    dx/=dist; dy/=dist;
+    e.source.vx+=dx*f; e.source.vy+=dy*f;
+    e.target.vx-=dx*f; e.target.vy-=dy*f;
+  }
+  for (const n of searchNodes) {
+    if (n===dragging) { n.vx=0; n.vy=0; continue; }
+    n.vx*=0.85; n.vy*=0.85; n.x+=n.vx; n.y+=n.vy;
+  }
+}
+
+function tickPrimal() {
+  if (pinned) return;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const cx=rect.width/2, cy=rect.height/2;
+  for (let i=0; i<primalNodes.length; i++) {
+    for (let j=i+1; j<primalNodes.length; j++) {
+      const a=primalNodes[i], b=primalNodes[j];
+      let dx=a.x-b.x, dy=a.y-b.y;
+      const dist2=dx*dx+dy*dy||0.01, dist=Math.sqrt(dist2), f=2500/dist2;
+      dx/=dist; dy/=dist;
+      a.vx+=dx*f; a.vy+=dy*f; b.vx-=dx*f; b.vy-=dy*f;
+    }
+    const n=primalNodes[i];
+    n.vx+=(cx-n.x)*0.002; n.vy+=(cy-n.y)*0.002;
+  }
+  for (const e of primalEdges) {
+    if (e.source===e.target) continue;
+    let dx=e.target.x-e.source.x, dy=e.target.y-e.source.y;
+    const dist=Math.sqrt(dx*dx+dy*dy)||0.01, f=(dist-140)*0.01;
+    dx/=dist; dy/=dist;
+    e.source.vx+=dx*f; e.source.vy+=dy*f;
+    e.target.vx-=dx*f; e.target.vy-=dy*f;
+  }
+  for (const n of primalNodes) {
+    if (n===dragging) { n.vx=0; n.vy=0; continue; }
+    n.vx*=0.85; n.vy*=0.85; n.x+=n.vx; n.y+=n.vy;
+  }
+}
+
+function tickPanel(panel) {
+  if (pinned) return;
+  const rect = panel.canvas.parentElement.getBoundingClientRect();
+  const cx=rect.width/2, cy=rect.height/2;
+  for (let i=0; i<panel.nodes.length; i++) {
+    for (let j=i+1; j<panel.nodes.length; j++) {
+      const a=panel.nodes[i], b=panel.nodes[j];
+      let dx=a.x-b.x, dy=a.y-b.y;
+      const dist2=dx*dx+dy*dy||0.01, dist=Math.sqrt(dist2), f=2500/dist2;
+      dx/=dist; dy/=dist;
+      a.vx+=dx*f; a.vy+=dy*f; b.vx-=dx*f; b.vy-=dy*f;
+    }
+    const n=panel.nodes[i];
+    n.vx+=(cx-n.x)*0.002; n.vy+=(cy-n.y)*0.002;
+  }
+  for (const e of panel.edges) {
+    if (e.source===e.target) continue;
+    let dx=e.target.x-e.source.x, dy=e.target.y-e.source.y;
+    const dist=Math.sqrt(dx*dx+dy*dy)||0.01, f=(dist-140)*0.01;
+    dx/=dist; dy/=dist;
+    e.source.vx+=dx*f; e.source.vy+=dy*f;
+    e.target.vx-=dx*f; e.target.vy-=dy*f;
+  }
+  for (const n of panel.nodes) {
+    if (n===panel.dragging) { n.vx=0; n.vy=0; continue; }
+    n.vx*=0.85; n.vy*=0.85; n.x+=n.vx; n.y+=n.vy;
+  }
+}
+
+// ── draw ─────────────────────────────────────────────────────────────────────
+function draw() {
+  if (!zoomedIn) {
+    drawInto(canvas, ctx, searchCamera, drawSearch);
+  } else if (!splitMode) {
+    drawInto(canvas, ctx, primalCamera, drawPrimal);
+  } else {
+    drawInto(leftPanel.canvas,  leftPanel.ctx,  leftPanel.camera,  () => drawPanel(leftPanel));
+    drawInto(rightPanel.canvas, rightPanel.ctx, rightPanel.camera, () => drawPanel(rightPanel));
+  }
+}
+
+function drawInto(canvasEl, ctxEl, camera, drawFn) {
+  const rect = canvasEl.parentElement.getBoundingClientRect();
+  ctxEl.save();
+  ctxEl.scale(devicePixelRatio, devicePixelRatio);
+  ctxEl.clearRect(0, 0, rect.width, rect.height);
+  ctxEl.font = "11px -apple-system, system-ui, sans-serif";
+  ctxEl.textAlign = "center";
+  ctxEl.save();
+  ctxEl.translate(camera.x, camera.y);
+  ctxEl.scale(camera.scale, camera.scale);
+  drawFn(ctxEl);
+  ctxEl.restore();
+  ctxEl.restore();
+}
+
+function nodeColor(node) {
+  if (node.id === 0) return "#9b59b6";           // root (original graph): purple
+  if (node.id === lastZoomedIdx) return "#2ecc71"; // last zoomed: green
+  if (node.label === maxMu) return "#f39c12";    // max μ: orange
+  return "#4c8bf5";                              // default: blue
+}
+
+function drawSearch() {
+  for (const e of searchEdges) {
+    const a = e.source, b = e.target; if (!a||!b) continue;
+    ctx.strokeStyle = "#8888"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+  }
+  for (const n of searchNodes) {
+    ctx.beginPath(); ctx.arc(n.x,n.y,NODE_R,0,Math.PI*2);
+    ctx.fillStyle = nodeColor(n); ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 11px -apple-system, system-ui, sans-serif";
+    ctx.fillText(String(n.id), n.x, n.y+4);
+    ctx.font = "11px -apple-system, system-ui, sans-serif";
+  }
+}
+
+function drawPrimal() {
+  for (const e of primalEdges) {
+    const a=e.source, b=e.target; if (!a||!b) continue;
+    ctx.strokeStyle="#8888"; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+    if (!dualMode) {
+      ctx.fillStyle="#666";
+      ctx.fillText(`(${e.label_a},${e.label_b})`, (a.x+b.x)/2, (a.y+b.y)/2-6);
+    }
+  }
+  for (const n of primalNodes) {
+    ctx.beginPath(); ctx.arc(n.x,n.y,NODE_R,0,Math.PI*2);
+    ctx.fillStyle="#4c8bf5"; ctx.fill();
+    if (!dualMode) {
+      ctx.fillStyle="#fff"; ctx.font="bold 11px -apple-system,system-ui,sans-serif";
+      ctx.fillText(String(n.id),n.x,n.y+4);
+      ctx.fillStyle="#333"; ctx.font="11px -apple-system,system-ui,sans-serif";
+      ctx.fillText(String(n.label),n.x,n.y+NODE_R+14);
+    }
+  }
+  if (dualMode && dual) {
+    const dualPos = computeDualPositions();
+    const primalById = new Map(primalNodes.map(n => [n.id, n]));
+    ctx.font="11px -apple-system,system-ui,sans-serif";
+    for (const de of dual.edges) {
+      const a=dualPos.get(de.source), b=dualPos.get(de.target); if (!a||!b) continue;
+      const matched = matchedEdges.has(edgeKey(de.source, de.target));
+      ctx.strokeStyle = matched ? "#ff9f1a" : "#fff";
+      ctx.lineWidth   = matched ? 3 : 1.5;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+      ctx.fillStyle = matched ? "#ff9f1a" : "#fff";
+      const lp = dualLabelPositions(de, primalById);
+      if (lp) {
+        ctx.fillText(String(de.label_a), lp.a.x, lp.a.y);
+        ctx.fillText(String(de.label_b), lp.b.x, lp.b.y);
+      }
+    }
+    for (const dn of dual.nodes) {
+      const p=dualPos.get(dn.id); if (!p) continue;
+      ctx.beginPath(); ctx.arc(p.x,p.y,DUAL_NODE_R,0,Math.PI*2);
+      ctx.fillStyle="#e74c3c"; ctx.fill();
+    }
+  }
+}
+
+//Same as drawPrimal, but for one split-view panel -- uses the panel's own ctx/nodes/
+//edges/dual/matchedEdges instead of the single-view globals, and additionally
+//highlights panel.highlightEdge (the diagonal this panel's graph got from/gave up in
+//the flop), on both the primal edge itself and the dual edge crossing it.
+function drawPanel(panel) {
+  const ctx = panel.ctx;
+  const highlightKey = panel.highlightEdge ? edgeKey(panel.highlightEdge[0], panel.highlightEdge[1]) : null;
+  const HIGHLIGHT = "#2ecc71";
+
+  for (const e of panel.edges) {
+    const a=e.source, b=e.target; if (!a||!b) continue;
+    // Only highlight the primal edge itself outside Curves mode -- once the dual is
+    // showing, the crossing dual edge below carries the highlight instead, so the
+    // flop isn't marked in both places at once.
+    const isFlopped = !dualMode && highlightKey !== null && edgeKey(a.id, b.id) === highlightKey;
+    ctx.strokeStyle = isFlopped ? HIGHLIGHT : "#8888";
+    ctx.lineWidth = isFlopped ? 3.5 : 1.5;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+    if (!dualMode) {
+      ctx.fillStyle = isFlopped ? HIGHLIGHT : "#666";
+      ctx.fillText(`(${e.label_a},${e.label_b})`, (a.x+b.x)/2, (a.y+b.y)/2-6);
+    }
+  }
+  for (const n of panel.nodes) {
+    ctx.beginPath(); ctx.arc(n.x,n.y,NODE_R,0,Math.PI*2);
+    ctx.fillStyle="#4c8bf5"; ctx.fill();
+    if (!dualMode) {
+      ctx.fillStyle="#fff"; ctx.font="bold 11px -apple-system,system-ui,sans-serif";
+      ctx.fillText(String(n.id),n.x,n.y+4);
+      ctx.fillStyle="#333"; ctx.font="11px -apple-system,system-ui,sans-serif";
+      ctx.fillText(String(n.label),n.x,n.y+NODE_R+14);
+    }
+  }
+  if (dualMode && panel.dual) {
+    const dualPos = computeDualPositionsForPanel(panel);
+    const primalById = new Map(panel.nodes.map(n => [n.id, n]));
+    ctx.font="11px -apple-system,system-ui,sans-serif";
+    for (const de of panel.dual.edges) {
+      const a=dualPos.get(de.source), b=dualPos.get(de.target); if (!a||!b) continue;
+      const matched = panel.matchedEdges.has(edgeKey(de.source, de.target));
+      const crossesFlopped = highlightKey !== null && edgeKey(de.attrs.crosses[0], de.attrs.crosses[1]) === highlightKey;
+      ctx.strokeStyle = crossesFlopped ? HIGHLIGHT : (matched ? "#ff9f1a" : "#fff");
+      ctx.lineWidth   = (matched || crossesFlopped) ? 3 : 1.5;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+      ctx.fillStyle = crossesFlopped ? HIGHLIGHT : (matched ? "#ff9f1a" : "#fff");
+      const lp = dualLabelPositions(de, primalById);
+      if (lp) {
+        ctx.fillText(String(de.label_a), lp.a.x, lp.a.y);
+        ctx.fillText(String(de.label_b), lp.b.x, lp.b.y);
+      }
+    }
+    for (const dn of panel.dual.nodes) {
+      const p=dualPos.get(dn.id); if (!p) continue;
+      ctx.beginPath(); ctx.arc(p.x,p.y,DUAL_NODE_R,0,Math.PI*2);
+      ctx.fillStyle="#e74c3c"; ctx.fill();
+    }
+  }
+}
+
+// ── mouse ─────────────────────────────────────────────────────────────────────
+function canvasPos(e) {
+  const r=canvas.getBoundingClientRect();
+  return {x:e.clientX-r.left, y:e.clientY-r.top};
+}
+function searchNodeAt(x,y) {
+  return searchNodes.find(n=>(n.x-x)**2+(n.y-y)**2<=NODE_R*NODE_R);
+}
+function primalNodeAt(x,y) {
+  return primalNodes.find(n=>(n.x-x)**2+(n.y-y)**2<=NODE_R*NODE_R);
+}
+const EDGE_HIT_THRESHOLD = 8;
+function searchEdgeAt(x,y) {
+  return searchEdges.find(e => e.source && e.target &&
+    distToSegment(x, y, e.source.x, e.source.y, e.target.x, e.target.y) <= EDGE_HIT_THRESHOLD);
+}
+function panelNodeAt(panel, x, y) {
+  return panel.nodes.find(n=>(n.x-x)**2+(n.y-y)**2<=NODE_R*NODE_R);
+}
+
+canvas.addEventListener("mousedown", e => {
+  const {x,y} = canvasPos(e);
+  const camera = activeCamera();
+  const w = toWorld(x, y, camera);
+  const hit = zoomedIn ? primalNodeAt(w.x, w.y) : searchNodeAt(w.x, w.y);
+  if (hit) { dragging = hit; nodeWasDragged = false; return; }
+  panning = true; panLast = {x, y}; panWasMoved = false;
+  canvas.style.cursor = "grabbing";
+});
+
+canvas.addEventListener("click", async e => {
+  if (nodeWasDragged) { nodeWasDragged = false; return; }
+  if (panWasMoved) { panWasMoved = false; return; }
+  if (zoomedIn) return;  // no click action inside a zoomed-in graph
+  const {x,y}=canvasPos(e);
+  const w = toWorld(x, y, searchCamera);
+  const hitNode = searchNodeAt(w.x, w.y);
+  if (hitNode) { await zoomIn(hitNode.id); return; }
+  const hitEdge = searchEdgeAt(w.x, w.y);
+  if (hitEdge) await zoomInEdge(hitEdge.source.id, hitEdge.target.id);
+});
+
+canvas.addEventListener("mousemove", e => {
+  const {x,y} = canvasPos(e);
+  const camera = activeCamera();
+  if (dragging) {
+    nodeWasDragged = true;
+    const w = toWorld(x, y, camera);
+    dragging.x = w.x; dragging.y = w.y;
+    return;
+  }
+  if (panning) {
+    camera.x += x - panLast.x;
+    camera.y += y - panLast.y;
+    panLast = {x, y};
+    panWasMoved = true;
+  }
+});
+
+// Zoom whichever graph is showing (search overview or a zoomed-in node's graph)
+// toward the cursor: rescale, then re-solve the pan offset so the world point
+// under the cursor stays under the cursor instead of the view re-centering.
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const camera = activeCamera();
+  const {x,y} = canvasPos(e);
+  const factor = Math.exp(-e.deltaY * 0.0015);
+  const newScale = Math.min(CAMERA_MAX_SCALE, Math.max(CAMERA_MIN_SCALE, camera.scale * factor));
+  const w = toWorld(x, y, camera);
+  camera.scale = newScale;
+  camera.x = x - w.x * newScale;
+  camera.y = y - w.y * newScale;
+}, { passive: false });
+
+window.addEventListener("mouseup", () => {
+  dragging = null;
+  panning = false;
+  canvas.style.cursor = "grab";
+  for (const panel of [leftPanel, rightPanel]) {
+    panel.dragging = null;
+    panel.panning = false;
+    panel.canvas.style.cursor = "grab";
+  }
+});
+
+//Drag/pan/zoom for one split-view panel -- mirrors the main canvas's handlers above,
+//scoped to this panel's own canvas/camera/nodes so the two panels never interfere.
+function attachPanelEvents(panel) {
+  panel.canvas.addEventListener("mousedown", e => {
+    const {x,y} = canvasPosFor(panel.canvas, e);
+    const w = toWorld(x, y, panel.camera);
+    const hit = panelNodeAt(panel, w.x, w.y);
+    if (hit) { panel.dragging = hit; panel.nodeWasDragged = false; return; }
+    panel.panning = true; panel.panLast = {x, y}; panel.panWasMoved = false;
+    panel.canvas.style.cursor = "grabbing";
+  });
+  panel.canvas.addEventListener("mousemove", e => {
+    const {x,y} = canvasPosFor(panel.canvas, e);
+    if (panel.dragging) {
+      panel.nodeWasDragged = true;
+      const w = toWorld(x, y, panel.camera);
+      panel.dragging.x = w.x; panel.dragging.y = w.y;
+      return;
+    }
+    if (panel.panning) {
+      panel.camera.x += x - panel.panLast.x;
+      panel.camera.y += y - panel.panLast.y;
+      panel.panLast = {x, y};
+      panel.panWasMoved = true;
+    }
+  });
+  panel.canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    const {x,y} = canvasPosFor(panel.canvas, e);
+    const factor = Math.exp(-e.deltaY * 0.0015);
+    const newScale = Math.min(CAMERA_MAX_SCALE, Math.max(CAMERA_MIN_SCALE, panel.camera.scale * factor));
+    const w = toWorld(x, y, panel.camera);
+    panel.camera.scale = newScale;
+    panel.camera.x = x - w.x * newScale;
+    panel.camera.y = y - w.y * newScale;
+  }, { passive: false });
+}
+attachPanelEvents(leftPanel);
+attachPanelEvents(rightPanel);
+
+//Freeze whichever view is currently showing. Zeroing velocity on pin (rather than
+//just skipping the integration step going forward) avoids nodes lurching from
+//whatever residual momentum they had the instant physics resumes on unpin.
+pinBtn.addEventListener("click", () => {
+  pinned = !pinned;
+  pinBtn.classList.toggle("active", pinned);
+  if (!pinned) return;
+  if (!zoomedIn) { for (const n of searchNodes) { n.vx = 0; n.vy = 0; } return; }
+  if (!splitMode) { for (const n of primalNodes) { n.vx = 0; n.vy = 0; } return; }
+  for (const panel of [leftPanel, rightPanel]) for (const n of panel.nodes) { n.vx = 0; n.vy = 0; }
+});
+
+// ── Curves & Contract ────────────────────────────────────────────────────────
+// Both buttons act on whichever zoomed-in view is showing -- the single-node view's
+// own dual/matchedEdges, or *both* split-view panels at once -- rather than existing
+// as a separate button per panel.
+toggleDualBtn.addEventListener("click", async () => {
+  if (!zoomedIn) return;
+  dualMode = !dualMode;
+  toggleDualBtn.classList.toggle("active", dualMode);
+  if (dualMode) {
+    if (splitMode) {
+      await Promise.all([
+        !leftPanel.dual  ? loadDualForPanel(leftPanel)  : Promise.resolve(),
+        !rightPanel.dual ? loadDualForPanel(rightPanel) : Promise.resolve(),
+      ]);
+    } else if (!dual) {
+      await loadDualFor(currentNodeIdx);
+    }
+  }
+  draw();
+});
+
+async function computeMatchingForPanel(panel) {
+  if (!panel.dual) await loadDualForPanel(panel);
+  if (!panel.dual) return;
+  const candidates = panel.dual.edges.filter(e=>String(e.label_a)==="-1"&&String(e.label_b)==="-1");
+  const res = await fetch("/api/match",{
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({edges:candidates.map(e=>[e.source,e.target])}),
+  });
+  const {matching}=await res.json();
+  panel.matchedEdges = new Set(matching.map(([u,v])=>edgeKey(u,v)));
+}
+
+contractBtn.addEventListener("click", async () => {
+  if (!zoomedIn) return;
+  contractMode = !contractMode;
+  contractBtn.classList.toggle("active", contractMode);
+
+  if (splitMode) {
+    if (!contractMode) {
+      leftPanel.matchedEdges = new Set(); rightPanel.matchedEdges = new Set();
+      updateMuLabel(); draw(); return;
+    }
+    if (!dualMode) { dualMode = true; toggleDualBtn.classList.add("active"); }
+    await Promise.all([computeMatchingForPanel(leftPanel), computeMatchingForPanel(rightPanel)]);
+    updateMuLabel(); draw();
+    return;
+  }
+
+  if (!contractMode) { matchedEdges=new Set(); updateMuLabel(); draw(); return; }
+  if (!dual) await loadDualFor(currentNodeIdx);
+  if (!dual) { contractMode=false; contractBtn.classList.remove("active"); return; }
+  if (!dualMode) { dualMode=true; toggleDualBtn.classList.add("active"); }
+  const candidates = dual.edges.filter(e=>String(e.label_a)==="-1"&&String(e.label_b)==="-1");
+  const res = await fetch("/api/match",{
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({edges:candidates.map(e=>[e.source,e.target])}),
+  });
+  const {matching}=await res.json();
+  matchedEdges=new Set(matching.map(([u,v])=>edgeKey(u,v)));
+  updateMuLabel(); draw();
+});
+
+// ── boot ─────────────────────────────────────────────────────────────────────
+loadSearchGraph();
+</script>
+</body>
+</html>
